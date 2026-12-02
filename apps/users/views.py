@@ -8,6 +8,7 @@ from django.utils import timezone
 from .models import User, CustomerUser, AdminUser, EmailOTP
 from .permissions import IsAdminRole
 from .authentication import generate_user_token
+from .firebase_auth import verify_firebase_id_token
 from .serializers import (
     UserSerializer,
     CustomerRegistrationSerializer,
@@ -413,4 +414,99 @@ class ChangePasswordView(APIView):
         user.set_password(str(new_password).strip())
         user.save()
         return Response({"success": True, "message": "Password updated successfully!"}, status=status.HTTP_200_OK)
+
+
+class GoogleAuthView(APIView):
+    """Verify a Firebase ID token from Google Sign-In and issue a Kawaii Subete session + Bearer token."""
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        id_token = (request.data.get('id_token') or '').strip()
+        if not id_token:
+            return Response(
+                {"error": "Google authentication token is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            decoded = verify_firebase_id_token(id_token)
+        except Exception:
+            return Response(
+                {"error": "Invalid or expired Google sign-in token. Please try again."},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        email = (decoded.get('email') or '').strip().lower()
+        if not email:
+            return Response(
+                {"error": "Google account did not provide an email address."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not decoded.get('email_verified', False):
+            return Response(
+                {"error": "Please verify your Google email address before signing in."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        display_name = (decoded.get('name') or '').strip()
+        name_parts = display_name.split(' ', 1) if display_name else []
+        first_name = (name_parts[0] if len(name_parts) >= 1 else '').strip()[:150]
+        last_name = (name_parts[1] if len(name_parts) > 1 else '').strip()[:150]
+        picture = (decoded.get('picture') or '').strip()
+        safe_avatar = picture if len(picture) <= 255 else ''
+
+        user = User.objects.filter(email__iexact=email).first()
+        created = False
+
+        if user:
+            if not user.is_active:
+                return Response(
+                    {"error": "This account has been deactivated. Please contact support."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+            updated_fields = []
+            if not user.is_verified:
+                user.is_verified = True
+                updated_fields.append('is_verified')
+            if not user.first_name and first_name:
+                user.first_name = first_name
+                updated_fields.append('first_name')
+            if not user.last_name and last_name:
+                user.last_name = last_name
+                updated_fields.append('last_name')
+            if not user.avatar and safe_avatar:
+                user.avatar = safe_avatar
+                updated_fields.append('avatar')
+            if updated_fields:
+                user.save(update_fields=updated_fields)
+        else:
+            user = User.objects.create_user(
+                email=email,
+                password=None,
+                first_name=first_name,
+                last_name=last_name,
+                avatar=safe_avatar,
+                role=User.ROLE_CUSTOMER,
+                is_verified=True,
+            )
+            created = True
+
+        login(request, user, backend='apps.users.backends.EmailAuthBackend')
+        token = generate_user_token(user)
+        user_data = UserSerializer(user).data
+        user_data['token'] = token
+
+        message = (
+            "Account created with Google! Welcome to Kawaii Subete."
+            if created
+            else f"Welcome back, {user.first_name or user.email}!"
+        )
+        return Response({
+            "success": True,
+            "created": created,
+            "message": message,
+            "user": user_data,
+            "token": token,
+        }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 

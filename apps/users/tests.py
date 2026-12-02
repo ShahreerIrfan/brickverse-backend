@@ -1,5 +1,9 @@
 from django.test import TestCase, RequestFactory
 from django.conf import settings
+from unittest.mock import patch
+from rest_framework.test import APIClient
+from apps.users.models import User, CustomerProfile
+from apps.users.firebase_auth import get_firebase_app
 from apps.users.views import CurrentUserProfileView
 from apps.orders.views import OrderListView, AdminDashboardStatsView
 from apps.products.views import ProductListView
@@ -78,4 +82,133 @@ class SecurityAssessmentRegressionTests(TestCase):
         )
         resp = NewsletterSubscribeView.as_view()(req)
         self.assertIn(resp.status_code, (200, 201))
+
+
+class GoogleAuthViewTests(TestCase):
+    """Tests for Firebase Google Sign-In endpoint (/api/auth/google/)."""
+
+    def setUp(self):
+        self.api_client = APIClient()
+
+    def test_firebase_app_initializes(self):
+        app = get_firebase_app()
+        self.assertIsNotNone(app)
+        self.assertEqual(app.project_id, "kawaii-subete")
+
+    def test_missing_id_token_returns_400(self):
+        resp = self.api_client.post(
+            "/api/auth/google/",
+            data={},
+            format="json",
+            HTTP_HOST="api.kawaiisubete.com",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    @patch("apps.users.views.verify_firebase_id_token", side_effect=ValueError("bad token"))
+    def test_invalid_token_returns_401(self, _mock_verify):
+        resp = self.api_client.post(
+            "/api/auth/google/",
+            data={"id_token": "tampered.jwt.token"},
+            format="json",
+            HTTP_HOST="api.kawaiisubete.com",
+        )
+        self.assertEqual(resp.status_code, 401)
+
+    @patch("apps.users.views.verify_firebase_id_token")
+    def test_unverified_email_returns_403(self, mock_verify):
+        mock_verify.return_value = {
+            "uid": "firebase-uid-1",
+            "email": "unverified@gmail.com",
+            "email_verified": False,
+        }
+        resp = self.api_client.post(
+            "/api/auth/google/",
+            data={"id_token": "valid-token"},
+            format="json",
+            HTTP_HOST="api.kawaiisubete.com",
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertFalse(User.objects.filter(email="unverified@gmail.com").exists())
+
+    @patch("apps.users.views.verify_firebase_id_token")
+    def test_new_google_user_created_and_logged_in(self, mock_verify):
+        mock_verify.return_value = {
+            "uid": "firebase-uid-2",
+            "email": "OtakuBuyer@Gmail.com",
+            "email_verified": True,
+            "name": "Arafat Rahman",
+            "picture": "https://lh3.googleusercontent.com/a/avatar123",
+        }
+        resp = self.api_client.post(
+            "/api/auth/google/",
+            data={"id_token": "valid-token"},
+            format="json",
+            HTTP_HOST="api.kawaiisubete.com",
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertTrue(resp.data.get("success"))
+        self.assertTrue(resp.data.get("created"))
+        self.assertTrue(resp.data.get("token"))
+
+        user = User.objects.get(email="otakubuyer@gmail.com")
+        self.assertEqual(user.first_name, "Arafat")
+        self.assertEqual(user.last_name, "Rahman")
+        self.assertEqual(user.role, User.ROLE_CUSTOMER)
+        self.assertTrue(user.is_verified)
+        self.assertFalse(user.has_usable_password())
+        self.assertTrue(CustomerProfile.objects.filter(user=user).exists())
+
+    @patch("apps.users.views.verify_firebase_id_token")
+    def test_existing_user_logs_in_without_overwriting_role_or_name(self, mock_verify):
+        existing = User.objects.create_user(
+            email="existing@gmail.com",
+            password="StrongPassword123!",
+            first_name="Custom",
+            last_name="Name",
+            role=User.ROLE_ADMIN,
+            is_staff=True,
+            is_verified=False,
+        )
+        mock_verify.return_value = {
+            "uid": "firebase-uid-3",
+            "email": "existing@gmail.com",
+            "email_verified": True,
+            "name": "Google Override",
+            "picture": "https://lh3.googleusercontent.com/a/newpic",
+        }
+        resp = self.api_client.post(
+            "/api/auth/google/",
+            data={"id_token": "valid-token"},
+            format="json",
+            HTTP_HOST="api.kawaiisubete.com",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data.get("created"))
+
+        existing.refresh_from_db()
+        self.assertEqual(existing.role, User.ROLE_ADMIN)
+        self.assertEqual(existing.first_name, "Custom")
+        self.assertEqual(existing.last_name, "Name")
+        self.assertTrue(existing.is_verified)
+        self.assertEqual(existing.avatar, "https://lh3.googleusercontent.com/a/newpic")
+
+    @patch("apps.users.views.verify_firebase_id_token")
+    def test_inactive_user_rejected_with_403(self, mock_verify):
+        User.objects.create_user(
+            email="banned@gmail.com",
+            password="StrongPassword123!",
+            is_active=False,
+        )
+        mock_verify.return_value = {
+            "uid": "firebase-uid-4",
+            "email": "banned@gmail.com",
+            "email_verified": True,
+        }
+        resp = self.api_client.post(
+            "/api/auth/google/",
+            data={"id_token": "valid-token"},
+            format="json",
+            HTTP_HOST="api.kawaiisubete.com",
+        )
+        self.assertEqual(resp.status_code, 403)
 

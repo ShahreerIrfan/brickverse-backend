@@ -12,6 +12,7 @@ from .views import (
      SendSignupOTPView,
      VerifySignupOTPView,
      ResendOTPView,
+     GoogleAuthView,
  )
 
 urlpatterns = [
@@ -20,6 +21,7 @@ urlpatterns = [
     path('verify-otp-register/', VerifySignupOTPView.as_view(), name='verify-signup-otp'),
     path('resend-otp/', ResendOTPView.as_view(), name='resend-otp'),
     path('login/', LoginView.as_view(), name='user-login'),
+    path('google/', GoogleAuthView.as_view(), name='google-auth'),
     path('logout/', LogoutView.as_view(), name='user-logout'),
     path('me/', CurrentUserProfileView.as_view(), name='user-profile'),
     path('all/', AllUsersListView.as_view(), name='all-users-list'),

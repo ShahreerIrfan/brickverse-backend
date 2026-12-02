@@ -273,3 +273,11 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Kawaii Subete <support@kawaiisubete.com>')
 EMAIL_TIMEOUT = 10
 
+# Firebase Authentication Settings
+FIREBASE_PROJECT_ID = os.getenv('FIREBASE_PROJECT_ID', 'kawaii-subete')
+FIREBASE_SERVICE_ACCOUNT_JSON = os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON', '')
+FIREBASE_SERVICE_ACCOUNT_PATH = os.getenv(
+    'FIREBASE_SERVICE_ACCOUNT_PATH',
+    str(BASE_DIR / 'firebase-service-account.json')
+)
+

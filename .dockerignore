@@ -13,3 +13,5 @@ db.sqlite3
 *.log
 .env.local
 .DS_Store
+firebase-service-account.json
+*firebase-adminsdk*.json

@@ -34,3 +34,6 @@ media/*
 !media/products/*.svg
 !media/categories/
 staticfiles/
+.env.local
+firebase-service-account.json
+*firebase-adminsdk*.json
