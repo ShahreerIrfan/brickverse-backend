@@ -95,6 +95,16 @@ class GoogleAuthViewTests(TestCase):
         self.assertIsNotNone(app)
         self.assertEqual(app.project_id, "kawaii-subete")
 
+    def test_public_cert_verifier_rejects_malformed_token_without_adc_error(self):
+        from apps.users import firebase_auth as fb_mod
+        orig = fb_mod._has_service_account_creds
+        try:
+            fb_mod._has_service_account_creds = False
+            with self.assertRaises(ValueError):
+                fb_mod.verify_firebase_id_token("malformed.jwt.token")
+        finally:
+            fb_mod._has_service_account_creds = orig
+
     def test_missing_id_token_returns_400(self):
         resp = self.api_client.post(
             "/api/auth/google/",

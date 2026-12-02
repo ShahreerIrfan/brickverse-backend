@@ -1,6 +1,7 @@
 from rest_framework import generics, status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
+import logging
 from django.contrib.auth import authenticate, login, logout
 from django.core.cache import cache
 from datetime import timedelta
@@ -430,7 +431,8 @@ class GoogleAuthView(APIView):
 
         try:
             decoded = verify_firebase_id_token(id_token)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Firebase ID token verification failed: %s: %s", type(exc).__name__, exc)
             return Response(
                 {"error": "Invalid or expired Google sign-in token. Please try again."},
                 status=status.HTTP_401_UNAUTHORIZED
