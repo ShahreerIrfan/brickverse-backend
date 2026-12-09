@@ -94,6 +94,7 @@ urlpatterns = [
     path('api/logs/', include('apps.logs.urls')),
     path('api/blog/', include('apps.blog.urls')),
     path('api/expenses/', include('apps.expense.urls')),
+    path('api/events/', include('apps.events.urls')),
 
     # Direct top-level aliases
     path('api/categories/', CategoryListView.as_view(), name='top-categories'),

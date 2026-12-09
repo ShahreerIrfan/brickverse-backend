@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     'apps.logs',
     'apps.blog',
     'apps.expense',
+    'apps.events',
     'apps',
 ]
 
