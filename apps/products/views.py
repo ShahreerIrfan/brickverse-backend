@@ -3,7 +3,7 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.db.models.functions import Cast, Coalesce, NullIf, Replace, MD5, Concat
-from django.db.models import Q, F, Case, When, Value, FloatField, CharField, RestrictedError
+from django.db.models import Q, F, Case, When, Value, FloatField, CharField, ProtectedError, RestrictedError
 from apps.users.permissions import IsAdminRole, IsAdminOrReadOnly
 
 from .models import (
@@ -356,6 +356,8 @@ class ProductDetailView(generics.RetrieveUpdateDestroyAPIView):
     def destroy(self, request, *args, **kwargs):
         try:
             return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response({"error": "This product is assigned to an event."}, status=status.HTTP_400_BAD_REQUEST)
         except RestrictedError:
             return Response({"error": _in_bundle_message([self.get_object().id])}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -381,6 +383,8 @@ class ProductBulkDeleteView(generics.GenericAPIView):
         
         try:
             deleted_count, _ = Product.objects.filter(id__in=ids).delete()
+        except ProtectedError:
+            return Response({"error": "One or more selected products are assigned to an event."}, status=status.HTTP_400_BAD_REQUEST)
         except RestrictedError:
             return Response({"error": _in_bundle_message(ids)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({

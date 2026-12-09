@@ -16,3 +16,15 @@ class Event(models.Model):
                 name="event_end_on_or_after_start",
             ),
         ]
+
+
+class EventProduct(models.Model):
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="products")
+    product = models.ForeignKey("products.Product", on_delete=models.PROTECT)
+    quantity = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["event", "product"], name="unique_event_product"),
+            models.CheckConstraint(condition=models.Q(quantity__gte=1), name="event_product_positive_quantity"),
+        ]

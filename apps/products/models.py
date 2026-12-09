@@ -379,7 +379,7 @@ def sync_product_from_active_lot(product):
     product.save(update_fields=list(set(update_fields)))
 
 
-def deduct_stock(product, qty):
+def deduct_stock(product, qty, *, strict=False):
     """Deduct stock for `qty` units of `product`. Call inside
     transaction.atomic(): rows are locked so concurrent orders can't
     oversell a bundle's children or lots.
@@ -392,6 +392,7 @@ def deduct_stock(product, qty):
     automatically transitions to the next lot, updating trade_price and MRP.
     Simple without lots: keeps the store's existing behaviour of
     clamping at zero instead of refusing the order.
+    With strict=True, all deductions must be covered by warehouse stock.
 
     Returns: list of deduction dicts:
     [{'lot': lot_obj, 'lot_id': lot.id, 'lot_number': lot.lot_number, 'quantity': qty, 'trade_price': lot.trade_price, 'mrp': lot.mrp}]
@@ -415,16 +416,25 @@ def deduct_stock(product, qty):
         deductions = []
         for item in items:
             child = locked[item.child_id]
-            child_deductions = deduct_stock(child, item.quantity * qty)
+            child_deductions = deduct_stock(child, item.quantity * qty, strict=strict)
             deductions.extend(child_deductions)
         return deductions
 
     locked = Product.objects.select_for_update().get(pk=product.pk)
 
     # Check if this product has active lots
-    active_lots = list(ProductLot.objects.select_for_update().filter(
-        product=locked, is_active=True, remaining_quantity__gt=0
-    ).order_by('created_at', 'id'))
+    lots = ProductLot.objects.select_for_update().filter(product=locked, is_active=True)
+    if not strict:
+        lots = lots.filter(remaining_quantity__gt=0)
+    lots = list(lots.order_by('created_at', 'id'))
+    active_lots = [lot for lot in lots if lot.remaining_quantity > 0]
+
+    if strict:
+        available = max(0, locked.stock or 0)
+        if lots:
+            available = min(available, sum(lot.remaining_quantity for lot in active_lots))
+        if qty > available:
+            raise InsufficientStock(f'Only {available} unit(s) of "{locked.name}" available in stock.')
 
     if active_lots:
         remaining_to_deduct = qty
