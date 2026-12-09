@@ -56,3 +56,15 @@ class EventStockTests(TestCase):
         ))
         self.assertEqual(self.client.get(self.url).status_code, 403)
         self.assertEqual(self.transfer(1).status_code, 403)
+
+    def test_event_detail_returns_only_the_requested_event(self):
+        url = reverse("event-detail", args=[self.event.pk])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], self.event.pk)
+        self.assertEqual(response.data["name"], "Fair")
+        self.assertEqual(self.client.get(reverse("event-detail", args=[self.event.pk + 1])).status_code, 404)
+        self.client.force_authenticate(user=SimpleNamespace(
+            pk=2, is_authenticated=True, is_admin_role=False, is_staff=False, is_superuser=False,
+        ))
+        self.assertEqual(self.client.get(url).status_code, 403)

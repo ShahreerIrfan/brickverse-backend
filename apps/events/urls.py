@@ -31,6 +31,12 @@ class EventListCreateView(generics.ListCreateAPIView):
     pagination_class = None
 
 
+class EventDetailView(generics.RetrieveAPIView):
+    permission_classes = [IsAdminRole]
+    serializer_class = EventSerializer
+    queryset = Event.objects.all()
+
+
 class EventProductTransferSerializer(serializers.Serializer):
     product_id = serializers.CharField(max_length=150)
     previous_quantity = serializers.IntegerField(min_value=0, max_value=2147483647)
@@ -87,5 +93,6 @@ class EventProductsView(APIView):
 
 urlpatterns = [
     path("", EventListCreateView.as_view(), name="event-list-create"),
+    path("<int:pk>/", EventDetailView.as_view(), name="event-detail"),
     path("<int:event_id>/products/", EventProductsView.as_view(), name="event-products"),
 ]
