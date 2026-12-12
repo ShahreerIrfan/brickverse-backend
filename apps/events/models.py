@@ -18,6 +18,20 @@ class Event(models.Model):
         ]
 
 
+class EventExpense(models.Model):
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="expenses")
+    title = models.CharField(max_length=150)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    date = models.DateField()
+    notes = models.TextField(max_length=2000, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="event_expense_positive_amount"),
+        ]
+
+
 class EventProduct(models.Model):
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="products")
     product = models.ForeignKey("products.Product", on_delete=models.PROTECT)

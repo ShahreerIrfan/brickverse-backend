@@ -9,6 +9,7 @@ from apps.products.models import InsufficientStock, Product, deduct_stock, resto
 from apps.users.permissions import IsAdminRole
 
 from .models import Event, EventProduct, EventStockTransfer
+from .expenses import EventExpenseDetailView, EventExpenseListCreateView
 from .orders import CancelEventOrderView, EventOrdersView
 
 
@@ -162,6 +163,8 @@ class ReturnEventStockView(APIView):
 urlpatterns = [
     path("", EventListCreateView.as_view(), name="event-list-create"),
     path("<int:pk>/", EventDetailView.as_view(), name="event-detail"),
+    path("<int:event_id>/expenses/", EventExpenseListCreateView.as_view(), name="event-expenses"),
+    path("<int:event_id>/expenses/<int:pk>/", EventExpenseDetailView.as_view(), name="event-expense-detail"),
     path("<int:event_id>/products/", EventProductsView.as_view(), name="event-products"),
     path("<int:event_id>/products/return/", ReturnEventStockView.as_view(), name="event-stock-return"),
     path("<int:event_id>/orders/", EventOrdersView.as_view(), name="event-orders"),

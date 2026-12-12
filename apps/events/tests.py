@@ -140,3 +140,26 @@ class EventStockTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock, 3)
+
+    def test_event_expense_crud_and_event_isolation(self):
+        other = Event.objects.create(name="Another fair", start_date=self.event.start_date, end_date=self.event.end_date)
+        url = reverse("event-expenses", args=[self.event.pk])
+        payload = {"title": "Venue hire", "amount": "2500.50", "date": "2026-12-08", "notes": "Advance payment"}
+        self.assertEqual(self.client.post(url, {**payload, "amount": "0"}, format="json").status_code, 400)
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        expense_id = response.data["id"]
+        self.assertEqual(self.client.get(url).data, [response.data])
+        foreign_detail = reverse("event-expense-detail", args=[other.pk, expense_id])
+        self.assertEqual(self.client.get(reverse("event-expenses", args=[other.pk])).data, [])
+        self.assertEqual(self.client.patch(foreign_detail, {"amount": "1.00"}, format="json").status_code, 404)
+        self.assertEqual(self.client.delete(foreign_detail).status_code, 404)
+        detail = reverse("event-expense-detail", args=[self.event.pk, expense_id])
+        self.assertEqual(self.client.patch(detail, {"amount": "2450.00"}, format="json").data["amount"], "2450.00")
+        self.assertEqual(self.client.delete(detail).status_code, 204)
+        self.assertEqual(self.client.get(url).data, [])
+        self.client.force_authenticate(user=SimpleNamespace(
+            pk=2, is_authenticated=True, is_admin_role=False, is_staff=False, is_superuser=False,
+        ))
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 403)
