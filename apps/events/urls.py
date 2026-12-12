@@ -60,10 +60,12 @@ class EventProductsView(APIView):
             available = max(0, product.available_stock)
             quantity = assigned.get(product.pk, 0)
             if available or quantity:
+                image = product.image or product.image_file
                 data.append({
                     "id": product.pk,
                     "name": product.name,
                     "sku": product.sku,
+                    "image": image.url if image else None,
                     "available": available,
                     "quantity": quantity,
                 })

@@ -68,3 +68,12 @@ class EventStockTests(TestCase):
             pk=2, is_authenticated=True, is_admin_role=False, is_staff=False, is_superuser=False,
         ))
         self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_stock_list_includes_product_thumbnail(self):
+        self.assertIsNone(self.client.get(self.url).data[0]["image"])
+        self.product.image_file = "products/legacy.png"
+        self.product.save(update_fields=["image_file"])
+        self.assertTrue(self.client.get(self.url).data[0]["image"].endswith("/products/legacy.png"))
+        self.product.image = "products/primary.png"
+        self.product.save(update_fields=["image"])
+        self.assertTrue(self.client.get(self.url).data[0]["image"].endswith("/products/primary.png"))
