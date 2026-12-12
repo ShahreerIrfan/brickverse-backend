@@ -83,6 +83,7 @@ class EventStockTests(TestCase):
         self.assertEqual(self.transfer(5).status_code, 200)
         args = [self.event.pk]
         sales_url = reverse("event-orders", args=args)
+        overview_url = reverse("event-overview", args=args)
         return_url = reverse("event-stock-return", args=args)
         payload = {
             "request_id": str(uuid4()),
@@ -96,6 +97,11 @@ class EventStockTests(TestCase):
         self.assertEqual(self.client.post(sales_url, {**payload, "payment_method": "card"}, format="json").status_code, 409)
         self.assertEqual(self.client.post(sales_url, {**payload, "request_id": str(uuid4())}, format="json").status_code, 400)
         self.assertEqual(self.client.get(sales_url).data["summary"], {"orders": 1, "revenue": "37.50"})
+        self.assertEqual(self.client.get(overview_url).data, {
+            "sales": {"orders": 1, "revenue": "37.50"},
+            "expenses": "0.00",
+            "inventory": {"brought": 5, "sold": 3, "returned": 0, "remaining": 2},
+        })
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock, 0)
 
@@ -107,6 +113,10 @@ class EventStockTests(TestCase):
         self.assertEqual(self.client.post(cancel_url).status_code, 200)
         self.assertEqual(self.client.post(cancel_url).status_code, 200)
         self.assertEqual(self.client.get(sales_url).data["summary"], {"orders": 0, "revenue": "0.00"})
+        self.assertEqual(self.client.get(overview_url).data["inventory"], {
+            "brought": 5, "sold": 0, "returned": 2, "remaining": 3,
+        })
+        self.assertEqual(self.client.get(overview_url).data["sales"], {"orders": 0, "revenue": "0.00"})
         line = self.client.get(self.url + "?assigned=1").data[0]
         self.assertEqual((line["quantity"], line["sold_quantity"], line["returned_quantity"], line["remaining_quantity"]), (5, 0, 2, 3))
         self.product.refresh_from_db()
@@ -150,6 +160,9 @@ class EventStockTests(TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         expense_id = response.data["id"]
         self.assertEqual(self.client.get(url).data, [response.data])
+        overview_url = reverse("event-overview", args=[self.event.pk])
+        self.assertEqual(self.client.get(overview_url).data["expenses"], "2500.50")
+        self.assertEqual(self.client.get(reverse("event-overview", args=[other.pk])).data["expenses"], "0.00")
         foreign_detail = reverse("event-expense-detail", args=[other.pk, expense_id])
         self.assertEqual(self.client.get(reverse("event-expenses", args=[other.pk])).data, [])
         self.assertEqual(self.client.patch(foreign_detail, {"amount": "1.00"}, format="json").status_code, 404)
@@ -162,4 +175,5 @@ class EventStockTests(TestCase):
             pk=2, is_authenticated=True, is_admin_role=False, is_staff=False, is_superuser=False,
         ))
         self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.get(overview_url).status_code, 403)
         self.assertEqual(self.client.post(url, payload, format="json").status_code, 403)

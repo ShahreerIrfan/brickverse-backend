@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Sum
 from django.shortcuts import get_object_or_404
 from django.urls import path
 from rest_framework import generics, serializers
@@ -10,7 +11,7 @@ from apps.users.permissions import IsAdminRole
 
 from .models import Event, EventProduct, EventStockTransfer
 from .expenses import EventExpenseDetailView, EventExpenseListCreateView
-from .orders import CancelEventOrderView, EventOrdersView
+from .orders import CancelEventOrderView, EventOrdersView, event_sales_summary
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -37,6 +38,25 @@ class EventDetailView(generics.RetrieveAPIView):
     permission_classes = [IsAdminRole]
     serializer_class = EventSerializer
     queryset = Event.objects.all()
+
+
+class EventOverviewView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, event_id):
+        event = get_object_or_404(Event, pk=event_id)
+        inventory = event.products.aggregate(
+            brought=Sum("quantity", default=0),
+            sold=Sum("sold_quantity", default=0),
+            returned=Sum("returned_quantity", default=0),
+        )
+        inventory["remaining"] = inventory["brought"] - inventory["sold"] - inventory["returned"]
+        expenses = event.expenses.aggregate(total=Sum("amount", default=0))["total"]
+        return Response({
+            "sales": event_sales_summary(event.orders),
+            "expenses": f"{expenses:.2f}",
+            "inventory": inventory,
+        })
 
 
 class EventProductTransferSerializer(serializers.Serializer):
@@ -163,6 +183,7 @@ class ReturnEventStockView(APIView):
 urlpatterns = [
     path("", EventListCreateView.as_view(), name="event-list-create"),
     path("<int:pk>/", EventDetailView.as_view(), name="event-detail"),
+    path("<int:event_id>/overview/", EventOverviewView.as_view(), name="event-overview"),
     path("<int:event_id>/expenses/", EventExpenseListCreateView.as_view(), name="event-expenses"),
     path("<int:event_id>/expenses/<int:pk>/", EventExpenseDetailView.as_view(), name="event-expense-detail"),
     path("<int:event_id>/products/", EventProductsView.as_view(), name="event-products"),

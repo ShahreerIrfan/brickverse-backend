@@ -42,17 +42,21 @@ class SaleSerializer(serializers.Serializer):
         return items
 
 
+def event_sales_summary(orders):
+    summary = orders.filter(cancelled_at__isnull=True).aggregate(
+        orders=Count("id"), revenue=Sum("total", default=0),
+    )
+    summary["revenue"] = f'{summary["revenue"]:.2f}'
+    return summary
+
+
 class EventOrdersView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
         orders = event.orders.prefetch_related("items")
-        summary = orders.filter(cancelled_at__isnull=True).aggregate(
-            orders=Count("id"), revenue=Sum("total", default=0),
-        )
-        summary["revenue"] = f'{summary["revenue"]:.2f}'
-        return Response({"orders": OrderSerializer(orders, many=True).data, "summary": summary})
+        return Response({"orders": OrderSerializer(orders, many=True).data, "summary": event_sales_summary(orders)})
 
     @transaction.atomic
     def post(self, request, event_id):
