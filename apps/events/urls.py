@@ -5,10 +5,11 @@ from rest_framework import generics, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.products.models import InsufficientStock, Product, deduct_stock
+from apps.products.models import InsufficientStock, Product, deduct_stock, restock_product
 from apps.users.permissions import IsAdminRole
 
-from .models import Event, EventProduct
+from .models import Event, EventProduct, EventStockTransfer
+from .orders import CancelEventOrderView, EventOrdersView
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -48,17 +49,40 @@ class EventProductTransferSerializer(serializers.Serializer):
         return attrs
 
 
+def stock_components(product):
+    if not product.is_grouped:
+        return {product.pk: 1}
+    return dict(product.group_items.values_list("child_id", "quantity"))
+
+
+def restore_warehouse_stock(components, amount):
+    products = Product.objects.select_for_update().filter(pk__in=components).order_by("pk")
+    products = list(products)
+    if not products or len(products) != len(components) or any(product.is_grouped for product in products):
+        raise serializers.ValidationError({"quantity": "A warehouse product in this transfer was removed or changed type."})
+    for product in products:
+        quantity = components[product.pk] * amount
+        if product.lots.filter(is_active=True).exists():
+            restock_product(product, quantity)
+        else:
+            product.stock += quantity
+            product.save(update_fields=["stock"])
+
+
 class EventProductsView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
-        assigned = dict(event.products.values_list("product_id", "quantity"))
+        assigned = {line.product_id: line for line in event.products.all()}
         products = Product.objects.prefetch_related("group_items__child").order_by("name", "id")
+        if request.query_params.get("assigned") == "1":
+            products = products.filter(pk__in=assigned)
         data = []
         for product in products:
             available = max(0, product.available_stock)
-            quantity = assigned.get(product.pk, 0)
+            line = assigned.get(product.pk)
+            quantity = line.quantity if line else 0
             if available or quantity:
                 image = product.image or product.image_file
                 data.append({
@@ -68,6 +92,9 @@ class EventProductsView(APIView):
                     "image": image.url if image else None,
                     "available": available,
                     "quantity": quantity,
+                    "sold_quantity": line.sold_quantity if line else 0,
+                    "returned_quantity": line.returned_quantity if line else 0,
+                    "remaining_quantity": line.remaining_quantity if line else 0,
                 })
         return Response(data)
 
@@ -89,12 +116,54 @@ class EventProductsView(APIView):
             deduct_stock(product, quantity - current, strict=True)
         except InsufficientStock as error:
             raise serializers.ValidationError({"quantity": str(error)}) from error
-        EventProduct.objects.update_or_create(event=event, product=product, defaults={"quantity": quantity})
+        line, _ = EventProduct.objects.update_or_create(event=event, product=product, defaults={"quantity": quantity})
+        EventStockTransfer.objects.create(
+            event_product=line, quantity=quantity - current, components=stock_components(product),
+        )
         return Response({"quantity": quantity})
+
+
+class ReturnEventStockView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @transaction.atomic
+    def put(self, request, event_id):
+        event = get_object_or_404(Event.objects.select_for_update(), pk=event_id)
+        serializer = EventProductTransferSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        line = get_object_or_404(event.products, product_id=data["product_id"])
+        target = data["quantity"]
+        if target == line.returned_quantity:
+            return Response({"returned_quantity": target})
+        if data["previous_quantity"] != line.returned_quantity:
+            raise serializers.ValidationError({"quantity": "Returned stock has changed. Refresh and try again."})
+        amount = target - line.returned_quantity
+        if amount > line.remaining_quantity:
+            raise serializers.ValidationError({"quantity": f"Only {line.remaining_quantity} unit(s) can be returned."})
+        product = get_object_or_404(Product.objects.select_for_update(), pk=line.product_id)
+        for transfer in line.transfers.order_by("-id"):
+            units = min(amount, transfer.quantity - transfer.returned_quantity)
+            if units:
+                restore_warehouse_stock(transfer.components, units)
+                transfer.returned_quantity += units
+                transfer.save(update_fields=["returned_quantity"])
+                amount -= units
+            if not amount:
+                break
+        if amount:
+            # Assignments made before transfer history was recorded use the current bundle composition.
+            restore_warehouse_stock(stock_components(product), amount)
+        line.returned_quantity = target
+        line.save(update_fields=["returned_quantity"])
+        return Response({"returned_quantity": target})
 
 
 urlpatterns = [
     path("", EventListCreateView.as_view(), name="event-list-create"),
     path("<int:pk>/", EventDetailView.as_view(), name="event-detail"),
     path("<int:event_id>/products/", EventProductsView.as_view(), name="event-products"),
+    path("<int:event_id>/products/return/", ReturnEventStockView.as_view(), name="event-stock-return"),
+    path("<int:event_id>/orders/", EventOrdersView.as_view(), name="event-orders"),
+    path("<int:event_id>/orders/<int:order_id>/cancel/", CancelEventOrderView.as_view(), name="event-order-cancel"),
 ]

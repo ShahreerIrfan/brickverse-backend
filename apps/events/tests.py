@@ -1,5 +1,6 @@
 from datetime import date
 from types import SimpleNamespace
+from uuid import uuid4
 
 from django.test import TestCase
 from django.urls import reverse
@@ -77,3 +78,65 @@ class EventStockTests(TestCase):
         self.product.image = "products/primary.png"
         self.product.save(update_fields=["image"])
         self.assertTrue(self.client.get(self.url).data[0]["image"].endswith("/products/primary.png"))
+
+    def test_sale_cancel_and_warehouse_return_preserve_inventory(self):
+        self.assertEqual(self.transfer(5).status_code, 200)
+        args = [self.event.pk]
+        sales_url = reverse("event-orders", args=args)
+        return_url = reverse("event-stock-return", args=args)
+        payload = {
+            "request_id": str(uuid4()),
+            "payment_method": "cash",
+            "items": [{"product_id": self.product.pk, "quantity": 3, "unit_price": "12.50"}],
+        }
+        sale = self.client.post(sales_url, payload, format="json")
+        self.assertEqual(sale.status_code, 201, sale.data)
+        self.assertEqual(sale.data["total"], "37.50")
+        self.assertEqual(self.client.post(sales_url, payload, format="json").data["id"], sale.data["id"])
+        self.assertEqual(self.client.post(sales_url, {**payload, "payment_method": "card"}, format="json").status_code, 409)
+        self.assertEqual(self.client.post(sales_url, {**payload, "request_id": str(uuid4())}, format="json").status_code, 400)
+        self.assertEqual(self.client.get(sales_url).data["summary"], {"orders": 1, "revenue": "37.50"})
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 0)
+
+        stock = {"product_id": self.product.pk, "previous_quantity": 0, "quantity": 2}
+        self.assertEqual(self.client.put(return_url, {**stock, "quantity": 3}, format="json").status_code, 400)
+        self.assertEqual(self.client.put(return_url, stock, format="json").status_code, 200)
+        self.assertEqual(self.client.put(return_url, stock, format="json").status_code, 200)
+        cancel_url = reverse("event-order-cancel", args=[*args, sale.data["id"]])
+        self.assertEqual(self.client.post(cancel_url).status_code, 200)
+        self.assertEqual(self.client.post(cancel_url).status_code, 200)
+        self.assertEqual(self.client.get(sales_url).data["summary"], {"orders": 0, "revenue": "0.00"})
+        line = self.client.get(self.url + "?assigned=1").data[0]
+        self.assertEqual((line["quantity"], line["sold_quantity"], line["returned_quantity"], line["remaining_quantity"]), (5, 0, 2, 3))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 2)
+
+    def test_order_requires_assigned_products_and_admin(self):
+        url = reverse("event-orders", args=[self.event.pk])
+        payload = {
+            "request_id": str(uuid4()), "payment_method": "cash",
+            "items": [{"product_id": self.product.pk, "quantity": 1, "unit_price": "1.00"}],
+        }
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 400)
+        self.client.force_authenticate(user=SimpleNamespace(
+            pk=2, is_authenticated=True, is_admin_role=False, is_staff=False, is_superuser=False,
+        ))
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 403)
+        self.assertEqual(self.client.put(
+            reverse("event-stock-return", args=[self.event.pk]), {}, format="json",
+        ).status_code, 403)
+
+    def test_bundle_return_uses_transferred_components(self):
+        bundle = Product.objects.create(name="Bundle", product_type=Product.TYPE_GROUPED)
+        item = GroupedProductItem.objects.create(group=bundle, child=self.product, quantity=2)
+        self.assertEqual(self.transfer(2, product=bundle).status_code, 200)
+        item.quantity = 1
+        item.save(update_fields=["quantity"])
+        response = self.client.put(reverse("event-stock-return", args=[self.event.pk]), {
+            "product_id": bundle.pk, "previous_quantity": 0, "quantity": 1,
+        }, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 3)

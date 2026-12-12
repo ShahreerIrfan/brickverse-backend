@@ -22,9 +22,56 @@ class EventProduct(models.Model):
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="products")
     product = models.ForeignKey("products.Product", on_delete=models.PROTECT)
     quantity = models.PositiveIntegerField()
+    sold_quantity = models.PositiveIntegerField(default=0)
+    returned_quantity = models.PositiveIntegerField(default=0)
+
+    @property
+    def remaining_quantity(self):
+        return self.quantity - self.sold_quantity - self.returned_quantity
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["event", "product"], name="unique_event_product"),
             models.CheckConstraint(condition=models.Q(quantity__gte=1), name="event_product_positive_quantity"),
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=models.F("sold_quantity") + models.F("returned_quantity")),
+                name="event_product_valid_balance",
+            ),
         ]
+
+
+class EventOrder(models.Model):
+    class Payment(models.TextChoices):
+        CASH = "cash", "Cash"
+        BKASH = "bkash", "bKash"
+        NAGAD = "nagad", "Nagad"
+        CARD = "card", "Card"
+        OTHER = "other", "Other"
+
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="orders")
+    request_id = models.UUIDField()
+    payment_method = models.CharField(max_length=10, choices=Payment.choices)
+    total = models.DecimalField(max_digits=18, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["event", "request_id"], name="unique_event_order_request"),
+        ]
+
+
+class EventStockTransfer(models.Model):
+    event_product = models.ForeignKey(EventProduct, on_delete=models.CASCADE, related_name="transfers")
+    quantity = models.PositiveIntegerField()
+    returned_quantity = models.PositiveIntegerField(default=0)
+    components = models.JSONField(default=dict)
+
+
+class EventOrderItem(models.Model):
+    order = models.ForeignKey(EventOrder, on_delete=models.CASCADE, related_name="items")
+    event_product = models.ForeignKey(EventProduct, on_delete=models.PROTECT)
+    product_name = models.CharField(max_length=150)
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
