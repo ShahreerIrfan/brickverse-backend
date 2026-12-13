@@ -81,6 +81,7 @@ class EventStockTransfer(models.Model):
     quantity = models.PositiveIntegerField()
     returned_quantity = models.PositiveIntegerField(default=0)
     components = models.JSONField(default=dict)
+    trade_value = models.DecimalField(max_digits=28, decimal_places=2, null=True)
 
 
 class EventOrderItem(models.Model):
@@ -89,3 +90,5 @@ class EventOrderItem(models.Model):
     product_name = models.CharField(max_length=150)
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    unit_trade_price = models.DecimalField(max_digits=20, decimal_places=2, null=True)
+    trade_price_estimated = models.BooleanField(default=False)

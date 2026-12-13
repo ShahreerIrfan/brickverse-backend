@@ -8,13 +8,21 @@ from rest_framework.views import APIView
 
 from apps.users.permissions import IsAdminRole
 
+from .costs import event_unit_trade_price
 from .models import Event, EventOrder, EventOrderItem
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    net_profit = serializers.SerializerMethodField()
+
+    def get_net_profit(self, item):
+        if item.unit_trade_price is None:
+            return None
+        return f"{(item.unit_price - item.unit_trade_price) * item.quantity:.2f}"
+
     class Meta:
         model = EventOrderItem
-        fields = ("product_name", "quantity", "unit_price")
+        fields = ("product_name", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated", "net_profit")
 
 
 class OrderSerializer(serializers.ModelSerializer):
@@ -77,7 +85,7 @@ class EventOrdersView(APIView):
 
         products = {
             line.product_id: line
-            for line in event.products.select_related("product").filter(
+            for line in event.products.select_related("product").prefetch_related("transfers", "product__group_items__child").filter(
                 product_id__in=[item["product_id"] for item in data["items"]],
             )
         }
@@ -97,11 +105,14 @@ class EventOrdersView(APIView):
         )
         for item in data["items"]:
             line = products[item["product_id"]]
+            trade_price, estimated = event_unit_trade_price(line)
             line.sold_quantity += item["quantity"]
             line.save(update_fields=["sold_quantity"])
             order.items.create(
                 event_product=line, product_name=line.product.name,
                 quantity=item["quantity"], unit_price=item["unit_price"],
+                unit_trade_price=trade_price,
+                trade_price_estimated=estimated,
             )
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 

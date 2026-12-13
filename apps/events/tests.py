@@ -101,6 +101,8 @@ class EventStockTests(TestCase):
             "sales": {"orders": 1, "revenue": "37.50"},
             "expenses": "0.00",
             "inventory": {"brought": 5, "sold": 3, "returned": 0, "remaining": 2},
+            "product_trade_value": "0.00",
+            "product_trade_value_estimated": False,
         })
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock, 0)
@@ -137,6 +139,35 @@ class EventStockTests(TestCase):
         self.assertEqual(self.client.put(
             reverse("event-stock-return", args=[self.event.pk]), {}, format="json",
         ).status_code, 403)
+
+    def test_trade_value_uses_transfer_lots_and_order_profit_is_snapshotted(self):
+        ProductLot.objects.create(product=self.product, initial_quantity=2, remaining_quantity=2, trade_price="12.00")
+        ProductLot.objects.create(product=self.product, initial_quantity=3, remaining_quantity=3, trade_price="20.00")
+        self.assertEqual(self.transfer(4).status_code, 200)
+        self.product.trade_price = "99.00"
+        self.product.save(update_fields=["trade_price"])
+        overview = reverse("event-overview", args=[self.event.pk])
+        self.assertEqual(self.client.get(overview).data["product_trade_value"], "64.00")
+        self.assertEqual(self.client.get(self.url + "?assigned=1").data[0]["trade_price"], "16.00")
+        orders_url = reverse("event-orders", args=[self.event.pk])
+        sale = self.client.post(orders_url, {
+            "request_id": str(uuid4()), "payment_method": "cash",
+            "items": [{"product_id": self.product.pk, "quantity": 2, "unit_price": "30.00"}],
+        }, format="json")
+        self.assertEqual(sale.status_code, 201, sale.data)
+        self.assertEqual(sale.data["items"][0]["unit_trade_price"], "16.00")
+        self.assertEqual(sale.data["items"][0]["net_profit"], "28.00")
+        self.assertEqual(self.transfer(5, previous=4).status_code, 200)
+        self.assertEqual(self.client.get(overview).data["product_trade_value"], "84.00")
+        self.assertEqual(self.client.get(orders_url).data["orders"][0]["items"][0]["net_profit"], "28.00")
+
+    def test_existing_assignments_use_an_estimated_trade_value(self):
+        self.product.trade_price = "৳1,250.50"
+        self.product.save(update_fields=["trade_price"])
+        EventProduct.objects.create(event=self.event, product=self.product, quantity=2)
+        overview = self.client.get(reverse("event-overview", args=[self.event.pk])).data
+        self.assertEqual(overview["product_trade_value"], "2501.00")
+        self.assertTrue(overview["product_trade_value_estimated"])
 
     def test_bundle_return_uses_transferred_components(self):
         bundle = Product.objects.create(name="Bundle", product_type=Product.TYPE_GROUPED)

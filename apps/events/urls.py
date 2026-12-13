@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 from apps.products.models import InsufficientStock, Product, deduct_stock, restock_product
 from apps.users.permissions import IsAdminRole
 
+from .costs import event_product_trade_value, event_unit_trade_price, transfer_trade_value
 from .models import Event, EventProduct, EventStockTransfer
 from .expenses import EventExpenseDetailView, EventExpenseListCreateView
 from .orders import CancelEventOrderView, EventOrdersView, event_sales_summary
@@ -52,10 +53,16 @@ class EventOverviewView(APIView):
         )
         inventory["remaining"] = inventory["brought"] - inventory["sold"] - inventory["returned"]
         expenses = event.expenses.aggregate(total=Sum("amount", default=0))["total"]
+        values = [event_product_trade_value(line) for line in event.products.select_related("product").prefetch_related(
+            "transfers", "product__group_items__child",
+        )]
+        total_value = sum(value for value, _ in values) if all(value is not None for value, _ in values) else None
         return Response({
             "sales": event_sales_summary(event.orders),
             "expenses": f"{expenses:.2f}",
             "inventory": inventory,
+            "product_trade_value": f"{total_value:.2f}" if total_value is not None else None,
+            "product_trade_value_estimated": any(estimated for _, estimated in values),
         })
 
 
@@ -95,9 +102,13 @@ class EventProductsView(APIView):
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
-        assigned = {line.product_id: line for line in event.products.all()}
+        assigned_only = request.query_params.get("assigned") == "1"
+        lines = event.products.all()
+        if assigned_only:
+            lines = lines.prefetch_related("transfers")
+        assigned = {line.product_id: line for line in lines}
         products = Product.objects.prefetch_related("group_items__child").order_by("name", "id")
-        if request.query_params.get("assigned") == "1":
+        if assigned_only:
             products = products.filter(pk__in=assigned)
         data = []
         for product in products:
@@ -106,6 +117,11 @@ class EventProductsView(APIView):
             quantity = line.quantity if line else 0
             if available or quantity:
                 image = product.image or product.image_file
+                trade_price = None
+                estimated = False
+                if line and assigned_only:
+                    line.product = product
+                    trade_price, estimated = event_unit_trade_price(line)
                 data.append({
                     "id": product.pk,
                     "name": product.name,
@@ -116,6 +132,8 @@ class EventProductsView(APIView):
                     "sold_quantity": line.sold_quantity if line else 0,
                     "returned_quantity": line.returned_quantity if line else 0,
                     "remaining_quantity": line.remaining_quantity if line else 0,
+                    "trade_price": f"{trade_price:.2f}" if trade_price is not None else None,
+                    "trade_price_estimated": estimated,
                 })
         return Response(data)
 
@@ -133,13 +151,18 @@ class EventProductsView(APIView):
             return Response({"quantity": current})
         if data["previous_quantity"] != current:
             raise serializers.ValidationError({"quantity": "Event quantity has changed. Refresh and try again."})
+        components = stock_components(product)
+        sources = {product.pk: product}
+        if product.is_grouped:
+            sources = Product.objects.select_for_update().filter(pk__in=components).in_bulk()
         try:
-            deduct_stock(product, quantity - current, strict=True)
+            deductions = deduct_stock(product, quantity - current, strict=True)
         except InsufficientStock as error:
             raise serializers.ValidationError({"quantity": str(error)}) from error
         line, _ = EventProduct.objects.update_or_create(event=event, product=product, defaults={"quantity": quantity})
         EventStockTransfer.objects.create(
-            event_product=line, quantity=quantity - current, components=stock_components(product),
+            event_product=line, quantity=quantity - current, components=components,
+            trade_value=transfer_trade_value(sources, components, quantity - current, deductions),
         )
         return Response({"quantity": quantity})
 
