@@ -58,6 +58,28 @@ def event_sales_summary(orders):
     return summary
 
 
+def event_net_income(event):
+    items = list(EventOrderItem.objects.filter(order__event=event, order__cancelled_at__isnull=True)
+                 .values_list("event_product_id", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated"))
+    missing_ids = {product_id for product_id, _, _, trade_price, _ in items if trade_price is None}
+    fallback_costs = {
+        line.pk: event_unit_trade_price(line)[0]
+        for line in event.products.filter(pk__in=missing_ids).select_related("product")
+        .prefetch_related("transfers", "product__group_items__child")
+    }
+    total = 0
+    estimated = False
+    for product_id, quantity, selling_price, trade_price, cost_estimated in items:
+        if trade_price is None:
+            trade_price = fallback_costs.get(product_id)
+            cost_estimated = True
+        if trade_price is None:
+            return None, False
+        total += (selling_price - trade_price) * quantity
+        estimated |= cost_estimated
+    return f"{total:.2f}", estimated
+
+
 class EventOrdersView(APIView):
     permission_classes = [IsAdminRole]
 

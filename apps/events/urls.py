@@ -12,7 +12,7 @@ from apps.users.permissions import IsAdminRole
 from .costs import event_product_trade_value, event_unit_trade_price, transfer_trade_value
 from .models import Event, EventProduct, EventStockTransfer
 from .expenses import EventExpenseDetailView, EventExpenseListCreateView
-from .orders import CancelEventOrderView, EventOrdersView, event_sales_summary
+from .orders import CancelEventOrderView, EventOrdersView, event_net_income, event_sales_summary
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -57,12 +57,15 @@ class EventOverviewView(APIView):
             "transfers", "product__group_items__child",
         )]
         total_value = sum(value for value, _ in values) if all(value is not None for value, _ in values) else None
+        net_income, net_income_estimated = event_net_income(event)
         return Response({
             "sales": event_sales_summary(event.orders),
             "expenses": f"{expenses:.2f}",
             "inventory": inventory,
             "product_trade_value": f"{total_value:.2f}" if total_value is not None else None,
             "product_trade_value_estimated": any(estimated for _, estimated in values),
+            "net_income": net_income,
+            "net_income_estimated": net_income_estimated,
         })
 
 
