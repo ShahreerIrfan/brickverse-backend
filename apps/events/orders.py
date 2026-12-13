@@ -14,6 +14,7 @@ from .models import Event, EventOrder, EventOrderItem
 
 class OrderItemSerializer(serializers.ModelSerializer):
     net_profit = serializers.SerializerMethodField()
+    product_id = serializers.CharField(source="event_product.product_id", read_only=True)
 
     def get_net_profit(self, item):
         if item.unit_trade_price is None:
@@ -22,7 +23,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = EventOrderItem
-        fields = ("product_name", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated", "net_profit")
+        fields = ("product_id", "product_name", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated", "net_profit")
 
 
 class OrderSerializer(serializers.ModelSerializer):
@@ -39,8 +40,7 @@ class SaleLineSerializer(serializers.Serializer):
     unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
 
 
-class SaleSerializer(serializers.Serializer):
-    request_id = serializers.UUIDField()
+class SaleFieldsSerializer(serializers.Serializer):
     payment_method = serializers.ChoiceField(choices=EventOrder.Payment.choices)
     items = SaleLineSerializer(many=True, allow_empty=False, max_length=100)
 
@@ -50,8 +50,12 @@ class SaleSerializer(serializers.Serializer):
         return items
 
 
+class SaleSerializer(SaleFieldsSerializer):
+    request_id = serializers.UUIDField()
+
+
 def event_sales_summary(orders):
-    summary = orders.filter(cancelled_at__isnull=True).aggregate(
+    summary = orders.filter(cancelled_at__isnull=True, deleted_at__isnull=True).aggregate(
         orders=Count("id"), revenue=Sum("total", default=0),
     )
     summary["revenue"] = f'{summary["revenue"]:.2f}'
@@ -59,7 +63,7 @@ def event_sales_summary(orders):
 
 
 def event_net_income(event):
-    items = list(EventOrderItem.objects.filter(order__event=event, order__cancelled_at__isnull=True)
+    items = list(EventOrderItem.objects.filter(order__event=event, order__cancelled_at__isnull=True, order__deleted_at__isnull=True)
                  .values_list("event_product_id", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated"))
     missing_ids = {product_id for product_id, _, _, trade_price, _ in items if trade_price is None}
     fallback_costs = {
@@ -80,12 +84,54 @@ def event_net_income(event):
     return f"{total:.2f}", estimated
 
 
+def replace_order_items(event, order, items):
+    previous = {item.event_product.product_id: item for item in order.items.select_related("event_product")}
+    requested = {item["product_id"]: item for item in items}
+    products = {
+        line.product_id: line
+        for line in event.products.select_related("product").prefetch_related("transfers", "product__group_items__child")
+        .filter(product_id__in=previous.keys() | requested.keys())
+    }
+    for product_id, item in requested.items():
+        line = products.get(product_id)
+        if line is None:
+            raise serializers.ValidationError({"items": "Choose products assigned to this event."})
+        original = previous.get(product_id)
+        available = line.remaining_quantity + (original.quantity if original else 0)
+        if item["quantity"] > available:
+            raise serializers.ValidationError({"items": f"{line.product.name} has only {available} unit(s) available for this order."})
+
+    for product_id, line in products.items():
+        original = previous.get(product_id)
+        item = requested.get(product_id)
+        line.sold_quantity += (item["quantity"] if item else 0) - (original.quantity if original else 0)
+        line.save(update_fields=["sold_quantity"])
+        if not item:
+            original.delete()
+            continue
+        if original:
+            original.quantity = item["quantity"]
+            original.unit_price = item["unit_price"]
+            original.save(update_fields=["quantity", "unit_price"])
+        else:
+            trade_price, estimated = event_unit_trade_price(line)
+            order.items.create(event_product=line, product_name=line.product.name, quantity=item["quantity"],
+                               unit_price=item["unit_price"], unit_trade_price=trade_price, trade_price_estimated=estimated)
+
+
+def restore_order_event_stock(order):
+    for item in order.items.select_related("event_product"):
+        line = item.event_product
+        line.sold_quantity -= item.quantity
+        line.save(update_fields=["sold_quantity"])
+
+
 class EventOrdersView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
-        orders = event.orders.prefetch_related("items")
+        orders = event.orders.filter(deleted_at__isnull=True).prefetch_related("items__event_product")
         return Response({"orders": OrderSerializer(orders, many=True).data, "summary": event_sales_summary(orders)})
 
     @transaction.atomic
@@ -98,45 +144,55 @@ class EventOrdersView(APIView):
         if existing:
             original = set(existing.items.values_list("event_product__product_id", "quantity", "unit_price"))
             submitted = {(item["product_id"], item["quantity"], item["unit_price"]) for item in data["items"]}
-            if original != submitted or existing.payment_method != data["payment_method"]:
+            if existing.deleted_at or original != submitted or existing.payment_method != data["payment_method"]:
                 return Response(
                     {"detail": "A previous attempt already saved this order. Check order history before trying again."},
                     status=status.HTTP_409_CONFLICT,
                 )
             return Response(OrderSerializer(existing).data)
 
-        products = {
-            line.product_id: line
-            for line in event.products.select_related("product").prefetch_related("transfers", "product__group_items__child").filter(
-                product_id__in=[item["product_id"] for item in data["items"]],
-            )
-        }
-        for item in data["items"]:
-            line = products.get(item["product_id"])
-            if not line:
-                raise serializers.ValidationError({"items": "Choose products assigned to this event."})
-            if item["quantity"] > line.remaining_quantity:
-                raise serializers.ValidationError({
-                    "items": f"{line.product.name} has only {line.remaining_quantity} unit(s) available at this event.",
-                })
-
         order = event.orders.create(
             request_id=data["request_id"],
             payment_method=data["payment_method"],
             total=sum(item["quantity"] * item["unit_price"] for item in data["items"]),
         )
-        for item in data["items"]:
-            line = products[item["product_id"]]
-            trade_price, estimated = event_unit_trade_price(line)
-            line.sold_quantity += item["quantity"]
-            line.save(update_fields=["sold_quantity"])
-            order.items.create(
-                event_product=line, product_name=line.product.name,
-                quantity=item["quantity"], unit_price=item["unit_price"],
-                unit_trade_price=trade_price,
-                trade_price_estimated=estimated,
-            )
+        replace_order_items(event, order, data["items"])
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
+
+
+class EventOrderDetailView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, event_id, order_id):
+        order = get_object_or_404(EventOrder.objects.prefetch_related("items__event_product"),
+                                  event_id=event_id, pk=order_id, deleted_at__isnull=True)
+        return Response(OrderSerializer(order).data)
+
+    @transaction.atomic
+    def put(self, request, event_id, order_id):
+        event = get_object_or_404(Event.objects.select_for_update(), pk=event_id)
+        order = get_object_or_404(event.orders, pk=order_id, deleted_at__isnull=True)
+        if order.cancelled_at:
+            raise serializers.ValidationError({"detail": "Cancelled orders cannot be edited."})
+        serializer = SaleFieldsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        replace_order_items(event, order, data["items"])
+        order.payment_method = data["payment_method"]
+        order.total = sum(item["quantity"] * item["unit_price"] for item in data["items"])
+        order.save(update_fields=["payment_method", "total"])
+        return Response(OrderSerializer(order).data)
+
+    @transaction.atomic
+    def delete(self, request, event_id, order_id):
+        event = get_object_or_404(Event.objects.select_for_update(), pk=event_id)
+        order = get_object_or_404(event.orders, pk=order_id)
+        if order.deleted_at is None:
+            if order.cancelled_at is None:
+                restore_order_event_stock(order)
+            order.deleted_at = timezone.now()
+            order.save(update_fields=["deleted_at"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CancelEventOrderView(APIView):
@@ -145,12 +201,9 @@ class CancelEventOrderView(APIView):
     @transaction.atomic
     def post(self, request, event_id, order_id):
         event = get_object_or_404(Event.objects.select_for_update(), pk=event_id)
-        order = get_object_or_404(event.orders, pk=order_id)
+        order = get_object_or_404(event.orders, pk=order_id, deleted_at__isnull=True)
         if order.cancelled_at is None:
-            for item in order.items.select_related("event_product"):
-                line = item.event_product
-                line.sold_quantity -= item.quantity
-                line.save(update_fields=["sold_quantity"])
+            restore_order_event_stock(order)
             order.cancelled_at = timezone.now()
             order.save(update_fields=["cancelled_at"])
         return Response(OrderSerializer(order).data)

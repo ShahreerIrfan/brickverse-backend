@@ -26,6 +26,56 @@ class EventStockTests(TestCase):
             "quantity": quantity,
         }, format="json")
 
+    def test_edit_and_delete_order_keep_inventory_and_income_consistent(self):
+        self.product.trade_price = "10.00"
+        self.product.save(update_fields=["trade_price"])
+        extra = Product.objects.create(name="Sticker", stock=3, trade_price="5.00")
+        self.assertEqual(self.transfer(5).status_code, 200)
+        self.assertEqual(self.transfer(3, product=extra).status_code, 200)
+        orders = reverse("event-orders", args=[self.event.pk])
+        payload = {
+            "request_id": str(uuid4()), "payment_method": "cash",
+            "items": [{"product_id": self.product.pk, "quantity": 5, "unit_price": "15.00"}],
+        }
+        created = self.client.post(orders, payload, format="json")
+        self.assertEqual(created.status_code, 201)
+        order_id = created.data["id"]
+        detail = reverse("event-order-detail", args=[self.event.pk, order_id])
+        self.assertEqual(self.client.get(detail).data["items"][0]["product_id"], self.product.pk)
+        self.product.trade_price = "99.00"
+        self.product.save(update_fields=["trade_price"])
+        revised = {
+            "payment_method": "card",
+            "items": [
+                {"product_id": self.product.pk, "quantity": 4, "unit_price": "25.00"},
+                {"product_id": extra.pk, "quantity": 2, "unit_price": "15.00"},
+            ],
+        }
+        edited = self.client.put(detail, revised, format="json")
+        self.assertEqual(edited.status_code, 200, edited.data)
+        self.assertEqual(edited.data["total"], "130.00")
+        self.assertEqual(edited.data["items"][0]["unit_trade_price"], "10.00")
+        invalid = {**revised, "items": [{**revised["items"][1], "quantity": 4}]}
+        self.assertEqual(self.client.put(detail, invalid, format="json").status_code, 400)
+        overview = reverse("event-overview", args=[self.event.pk])
+        self.assertEqual(self.client.get(overview).data["net_income"], "80.00")
+        revised["items"] = [revised["items"][1]]
+        self.assertEqual(self.client.put(detail, revised, format="json").status_code, 200)
+        self.assertEqual(self.event.products.get(product=self.product).sold_quantity, 0)
+        self.assertEqual(self.event.products.get(product=extra).sold_quantity, 2)
+
+        other = Event.objects.create(name="Other", start_date=self.event.start_date, end_date=self.event.end_date)
+        foreign_detail = reverse("event-order-detail", args=[other.pk, order_id])
+        self.assertEqual(self.client.get(foreign_detail).status_code, 404)
+        self.assertEqual(self.client.delete(foreign_detail).status_code, 404)
+        self.assertEqual(self.client.delete(detail).status_code, 204)
+        self.assertEqual(self.client.delete(detail).status_code, 204)
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.get(orders).data["orders"], [])
+        self.assertEqual(self.client.get(overview).data["net_income"], "0.00")
+        self.assertEqual(self.event.products.get(product=extra).sold_quantity, 0)
+        self.assertEqual(self.client.post(orders, payload, format="json").status_code, 409)
+
     def test_transfer_is_capped_and_retry_does_not_deduct_twice(self):
         self.assertEqual(self.transfer(6).status_code, 400)
         self.assertEqual(self.transfer(3).status_code, 200)

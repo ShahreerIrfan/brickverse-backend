@@ -12,7 +12,7 @@ from apps.users.permissions import IsAdminRole
 from .costs import event_product_trade_value, event_unit_trade_price, transfer_trade_value
 from .models import Event, EventProduct, EventStockTransfer
 from .expenses import EventExpenseDetailView, EventExpenseListCreateView
-from .orders import CancelEventOrderView, EventOrdersView, event_net_income, event_sales_summary
+from .orders import CancelEventOrderView, EventOrderDetailView, EventOrdersView, event_net_income, event_sales_summary
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -215,5 +215,6 @@ urlpatterns = [
     path("<int:event_id>/products/", EventProductsView.as_view(), name="event-products"),
     path("<int:event_id>/products/return/", ReturnEventStockView.as_view(), name="event-stock-return"),
     path("<int:event_id>/orders/", EventOrdersView.as_view(), name="event-orders"),
+    path("<int:event_id>/orders/<int:order_id>/", EventOrderDetailView.as_view(), name="event-order-detail"),
     path("<int:event_id>/orders/<int:order_id>/cancel/", CancelEventOrderView.as_view(), name="event-order-cancel"),
 ]
