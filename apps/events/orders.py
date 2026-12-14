@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 from apps.users.permissions import IsAdminRole
 
 from .costs import event_unit_trade_price
-from .models import Event, EventOrder, EventOrderItem
+from .models import Event, EventExpense, EventOrder, EventOrderItem, EventProduct
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -64,26 +64,43 @@ def event_sales_summary(orders):
     return summary
 
 
-def event_sales_profit(event):
-    items = list(EventOrderItem.objects.filter(order__event=event, order__cancelled_at__isnull=True, order__deleted_at__isnull=True)
+def event_sales_profit(orders):
+    items = list(EventOrderItem.objects.filter(order__in=orders.filter(cancelled_at__isnull=True, deleted_at__isnull=True))
                  .values_list("event_product_id", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated"))
     missing_ids = {product_id for product_id, _, _, trade_price, _ in items if trade_price is None}
     fallback_costs = {
         line.pk: event_unit_trade_price(line)[0]
-        for line in event.products.filter(pk__in=missing_ids).select_related("product")
+        for line in EventProduct.objects.filter(pk__in=missing_ids).select_related("product")
         .prefetch_related("transfers", "product__group_items__child")
     }
     total = Decimal("0.00")
     estimated = False
+    missing_costs = False
     for product_id, quantity, selling_price, trade_price, cost_estimated in items:
         if trade_price is None:
             trade_price = fallback_costs.get(product_id)
             cost_estimated = True
         if trade_price is None:
-            return None, False
+            missing_costs = True
+            continue
         total += (selling_price - trade_price) * quantity
         estimated |= cost_estimated
-    return total, estimated
+    return total, estimated, missing_costs
+
+
+def event_dashboard_financials(start_date, end_date):
+    orders = EventOrder.objects.all()
+    expenses = EventExpense.objects.all()
+    if start_date:
+        orders = orders.filter(created_at__date__gte=start_date)
+        expenses = expenses.filter(date__gte=start_date)
+    if end_date:
+        orders = orders.filter(created_at__date__lte=end_date)
+        expenses = expenses.filter(date__lte=end_date)
+    revenue = Decimal(event_sales_summary(orders)["revenue"])
+    profit, estimated, missing_costs = event_sales_profit(orders)
+    expenses_total = expenses.aggregate(total=Sum("amount", default=0))["total"]
+    return revenue, profit - expenses_total, estimated, missing_costs
 
 
 def replace_order_items(event, order, items):

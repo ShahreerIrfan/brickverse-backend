@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -7,6 +7,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from apps.products.models import GroupedProductItem, Product, ProductLot
+from apps.orders.models import Order
 
 from .models import Event, EventProduct
 
@@ -18,6 +19,39 @@ class EventStockTests(TestCase):
         self.event = Event.objects.create(name="Fair", start_date=date(2026, 12, 9), end_date=date(2026, 12, 9))
         self.url = reverse("event-products", args=[self.event.pk])
         self.product = Product.objects.create(name="Figure", stock=5)
+
+    def test_dashboard_combines_store_and_event_financials_for_selected_dates(self):
+        local_december_13 = datetime(2026, 12, 12, 20, tzinfo=timezone.utc)
+        store_order = Order.objects.create(
+            order_number="STORE-1", customer_name="Customer", customer_email="store@example.com",
+            shipping_address="Dhaka", total_amount="100.00", shipping_cost="0.00",
+        )
+        Order.objects.filter(pk=store_order.pk).update(created_at=local_december_13)
+        url = reverse("admin-stats")
+        selected = {"start_date": "2026-12-13", "end_date": "2026-12-13"}
+        baseline = self.client.get(url, selected).data["stats"]
+        self.assertEqual(baseline["total_revenue"], 100)
+
+        assigned = EventProduct.objects.create(event=self.event, product=self.product, quantity=5)
+        for timestamp, flags in [
+            (local_december_13, {}),
+            (local_december_13, {"cancelled_at": local_december_13}),
+            (local_december_13, {"deleted_at": local_december_13}),
+            (datetime(2026, 12, 12, 12, tzinfo=timezone.utc), {}),
+        ]:
+            sale = self.event.orders.create(request_id=uuid4(), payment_method="cash", total="60.00", **flags)
+            self.event.orders.filter(pk=sale.pk).update(created_at=timestamp)
+            sale.items.create(event_product=assigned, product_name=self.product.name, quantity=2,
+                              unit_price="30.00", unit_trade_price="10.00")
+        self.event.expenses.create(title="Transport", date=date(2026, 12, 13), amount="7.25")
+        self.event.expenses.create(title="Setup", date=date(2026, 12, 12), amount="4.50")
+
+        stats = self.client.get(url, selected).data["stats"]
+        self.assertEqual(stats["total_revenue"], 160)
+        self.assertEqual(stats["total_net_income"], baseline["total_net_income"] + 32.75)
+        self.assertEqual(stats["event_net_income"], 32.75)
+        self.assertEqual(stats["all_time"]["total_revenue"], 220)
+        self.assertEqual(self.client.get(url, {"range": "all_time"}).data["stats"]["event_net_income"], 68.25)
 
     def transfer(self, quantity, previous=0, product=None):
         return self.client.put(self.url, {

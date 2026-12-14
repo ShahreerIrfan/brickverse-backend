@@ -1038,12 +1038,14 @@ class AdminDashboardStatsView(APIView):
     def get(self, request):
         from datetime import datetime, timedelta
         from django.utils import timezone
+        from apps.events.models import EventOrder
+        from apps.events.orders import event_dashboard_financials, event_sales_summary
         from apps.products.models import Product, Category, ProductReview
         from apps.users.models import CustomerUser, User
         from django.db.models import Sum, Avg, Count, F, ExpressionWrapper, DecimalField
 
         now = timezone.now()
-        today = now.date()
+        today = timezone.localdate(now)
 
         # Date range filtering (Default: 'this_month')
         range_param = request.query_params.get('range', 'this_month').strip().lower()
@@ -1137,8 +1139,8 @@ class AdminDashboardStatsView(APIView):
             total_expense_agg = expenses_qs.aggregate(total=Sum('amount'))['total'] or 0
             total_expenses = round(float(total_expense_agg), 2)
 
-        # Actual Net Income = Orders Net Income - Total Expenses
-        actual_net_income = round(order_net_income - total_expenses, 2)
+        event_revenue, event_net_income, event_costs_estimated, event_costs_missing = event_dashboard_financials(start_date, end_date)
+        actual_net_income = round(Decimal(str(order_net_income)) - Decimal(str(total_expenses)) + event_net_income, 2)
 
         # Order status distribution
         status_counts = orders_qs.values('status').annotate(count=Count('id'))
@@ -1310,7 +1312,11 @@ class AdminDashboardStatsView(APIView):
 
         return Response({
             "stats": {
-                "total_revenue": float(total_revenue),
+                "total_revenue": float(total_revenue + event_revenue),
+                "event_revenue": float(event_revenue),
+                "event_net_income": float(event_net_income),
+                "event_costs_estimated": event_costs_estimated,
+                "event_costs_missing": event_costs_missing,
                 "total_net_income": float(actual_net_income),
                 "order_net_income": float(order_net_income),
                 "total_expenses": float(total_expenses),
@@ -1334,7 +1340,10 @@ class AdminDashboardStatsView(APIView):
                 },
                 "all_time": {
                     "total_orders": Order.objects.count(),
-                    "total_revenue": float(Order.objects.exclude(status='cancelled').aggregate(total=Sum('total_amount'))['total'] or 0),
+                    "total_revenue": float(
+                        (Order.objects.exclude(status='cancelled').aggregate(total=Sum('total_amount'))['total'] or 0)
+                        + Decimal(event_sales_summary(EventOrder.objects.all())["revenue"])
+                    ),
                     "total_customers": CustomerUser.objects.count(),
                 }
             },
