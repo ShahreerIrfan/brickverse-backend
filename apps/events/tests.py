@@ -213,6 +213,11 @@ class EventStockTests(TestCase):
         self.assertEqual(self.transfer(5, previous=4).status_code, 200)
         self.assertEqual(self.client.get(overview).data["product_trade_value"], "84.00")
         self.assertEqual(self.client.get(overview).data["net_income"], "28.00")
+        expense = self.client.post(reverse("event-expenses", args=[self.event.pk]), {
+            "title": "Transport", "date": "2026-12-09", "amount": "10.55",
+        }, format="json")
+        self.assertEqual(expense.status_code, 201)
+        self.assertEqual(self.client.get(overview).data["net_income"], "17.45")
         self.assertEqual(self.client.get(orders_url).data["orders"][0]["items"][0]["net_profit"], "28.00")
 
     def test_existing_assignments_use_an_estimated_trade_value(self):
@@ -255,6 +260,7 @@ class EventStockTests(TestCase):
         self.assertEqual(self.client.get(url).data, [response.data])
         overview_url = reverse("event-overview", args=[self.event.pk])
         self.assertEqual(self.client.get(overview_url).data["expenses"], "2500.50")
+        self.assertEqual(self.client.get(overview_url).data["net_income"], "-2500.50")
         self.assertEqual(self.client.get(reverse("event-overview", args=[other.pk])).data["expenses"], "0.00")
         foreign_detail = reverse("event-expense-detail", args=[other.pk, expense_id])
         self.assertEqual(self.client.get(reverse("event-expenses", args=[other.pk])).data, [])
@@ -262,8 +268,10 @@ class EventStockTests(TestCase):
         self.assertEqual(self.client.delete(foreign_detail).status_code, 404)
         detail = reverse("event-expense-detail", args=[self.event.pk, expense_id])
         self.assertEqual(self.client.patch(detail, {"amount": "2450.00"}, format="json").data["amount"], "2450.00")
+        self.assertEqual(self.client.get(overview_url).data["net_income"], "-2450.00")
         self.assertEqual(self.client.delete(detail).status_code, 204)
         self.assertEqual(self.client.get(url).data, [])
+        self.assertEqual(self.client.get(overview_url).data["net_income"], "0.00")
         self.client.force_authenticate(user=SimpleNamespace(
             pk=2, is_authenticated=True, is_admin_role=False, is_staff=False, is_superuser=False,
         ))

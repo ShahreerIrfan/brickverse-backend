@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import transaction
 from django.db.models import Count, Sum
 from django.shortcuts import get_object_or_404
@@ -62,7 +64,7 @@ def event_sales_summary(orders):
     return summary
 
 
-def event_net_income(event):
+def event_sales_profit(event):
     items = list(EventOrderItem.objects.filter(order__event=event, order__cancelled_at__isnull=True, order__deleted_at__isnull=True)
                  .values_list("event_product_id", "quantity", "unit_price", "unit_trade_price", "trade_price_estimated"))
     missing_ids = {product_id for product_id, _, _, trade_price, _ in items if trade_price is None}
@@ -71,7 +73,7 @@ def event_net_income(event):
         for line in event.products.filter(pk__in=missing_ids).select_related("product")
         .prefetch_related("transfers", "product__group_items__child")
     }
-    total = 0
+    total = Decimal("0.00")
     estimated = False
     for product_id, quantity, selling_price, trade_price, cost_estimated in items:
         if trade_price is None:
@@ -81,7 +83,7 @@ def event_net_income(event):
             return None, False
         total += (selling_price - trade_price) * quantity
         estimated |= cost_estimated
-    return f"{total:.2f}", estimated
+    return total, estimated
 
 
 def replace_order_items(event, order, items):
