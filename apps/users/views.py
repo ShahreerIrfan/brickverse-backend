@@ -296,8 +296,8 @@ class LoginView(APIView):
 
         if user.role == User.ROLE_STAFF and not user.is_superuser and user.custom_role is None:
             return Response(
-                {"error": "Your assigned role has been removed. Please contact an administrator."},
-                status=status.HTTP_403_FORBIDDEN,
+                {"error": "Invalid email or password. Please try again."},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
 
         login(request, user, backend='apps.users.backends.EmailAuthBackend')
