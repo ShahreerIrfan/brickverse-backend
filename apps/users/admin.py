@@ -75,6 +75,15 @@ class CustomRoleAdmin(admin.ModelAdmin):
         return obj.users.count()
     users_count.short_description = 'Users'
 
+    def delete_model(self, request, obj):
+        obj.users.filter(is_superuser=False).delete()
+        super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        for obj in queryset:
+            obj.users.filter(is_superuser=False).delete()
+        super().delete_queryset(request, queryset)
+
 
 @admin.register(User)
 class AllUserAdmin(BaseUserAdmin):
