@@ -8,7 +8,7 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.users.permissions import IsAdminRole
+from apps.users.permissions import IsAdminRole, HasModulePermission
 
 from .costs import event_unit_trade_price
 from .models import Event, EventExpense, EventOrder, EventOrderItem, EventProduct
@@ -146,7 +146,8 @@ def restore_order_event_stock(order):
 
 
 class EventOrdersView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'events.view_orders', 'POST': 'events.create_order'}
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
@@ -180,7 +181,8 @@ class EventOrdersView(APIView):
 
 
 class EventOrderDetailView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'events.view_orders'
 
     def get(self, request, event_id, order_id):
         order = get_object_or_404(EventOrder.objects.prefetch_related("items__event_product"),
@@ -215,7 +217,8 @@ class EventOrderDetailView(APIView):
 
 
 class CancelEventOrderView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'events.cancel_order'
 
     @transaction.atomic
     def post(self, request, event_id, order_id):

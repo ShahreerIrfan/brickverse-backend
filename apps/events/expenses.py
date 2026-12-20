@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, serializers
 
-from apps.users.permissions import IsAdminRole
+from apps.users.permissions import IsAdminRole, HasModulePermission
 
 from .models import Event, EventExpense
 
@@ -17,7 +17,8 @@ class EventExpenseSerializer(serializers.ModelSerializer):
 
 
 class EventExpenseListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'events.view_expenses', 'POST': 'events.manage_expenses'}
     serializer_class = EventExpenseSerializer
     pagination_class = None
 
@@ -31,7 +32,8 @@ class EventExpenseListCreateView(generics.ListCreateAPIView):
 
 
 class EventExpenseDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'events.view_expenses', 'PATCH': 'events.manage_expenses', 'PUT': 'events.manage_expenses', 'DELETE': 'events.manage_expenses'}
     serializer_class = EventExpenseSerializer
 
     def get_queryset(self):

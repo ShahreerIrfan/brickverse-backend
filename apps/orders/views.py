@@ -4,7 +4,7 @@ from decimal import Decimal
 from rest_framework import generics, status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from apps.users.permissions import IsAdminRole
+from apps.users.permissions import IsAdminRole, HasModulePermission, has_user_perm
 from .models import TrustPerk, Cart, CartItem, WishlistItem, Order, OrderItem
 from .serializers import (
     TrustPerkSerializer,
@@ -129,7 +129,7 @@ class OrderListView(APIView):
 
     def get(self, request):
         user = request.user if request.user and request.user.is_authenticated else None
-        is_admin = bool(user and (getattr(user, 'is_admin_role', False) or user.is_staff or user.is_superuser))
+        is_admin = bool(user and (getattr(user, 'is_admin_role', False) or user.is_staff or user.is_superuser or has_user_perm(user, 'orders.view')))
 
         if not user:
             return Response(
@@ -170,7 +170,7 @@ class OrderListView(APIView):
 
         data = request.data
         user = request.user if request.user and request.user.is_authenticated else None
-        is_admin = bool(user and (getattr(user, 'is_admin_role', False) or user.is_staff or user.is_superuser))
+        is_admin = bool(user and (getattr(user, 'is_admin_role', False) or user.is_staff or user.is_superuser or has_user_perm(user, 'orders.view')))
 
         # 1. Require non-empty items payload (blocks empty payload / ghost order injection)
         items_payload = data.get('items', [])
@@ -478,7 +478,13 @@ class OrderListView(APIView):
 
 
 class OrderDetailUpdateView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {
+        'GET': 'orders.view',
+        'PATCH': 'orders.edit',
+        'PUT': 'orders.edit',
+        'DELETE': 'orders.delete',
+    }
     queryset = Order.objects.all().prefetch_related('items')
     serializer_class = OrderSerializer
 
@@ -1034,7 +1040,8 @@ class OrderDetailUpdateView(generics.RetrieveUpdateDestroyAPIView):
 
 
 class AdminDashboardStatsView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'dashboard.view'
     def get(self, request):
         from datetime import datetime, timedelta
         from django.utils import timezone

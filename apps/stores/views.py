@@ -5,7 +5,7 @@ from django.db import transaction
 from django.db.models import Q
 from decimal import Decimal, InvalidOperation
 from apps.products.models import Product
-from apps.users.permissions import IsAdminRole
+from apps.users.permissions import IsAdminRole, HasModulePermission
 from .models import PartnerStore, StoreProductLine, StoreTransactionLog, StorePayment
 from .serializers import (
     PartnerStoreListSerializer, PartnerStoreDetailSerializer,
@@ -28,7 +28,8 @@ def _parse_tp(product: Product) -> Decimal:
 class PartnerStoreListView(generics.ListCreateAPIView):
     queryset = PartnerStore.objects.all().prefetch_related('product_lines__product', 'payments')
     pagination_class = None
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'stores.view', 'POST': 'stores.create'}
 
     def get_serializer_class(self):
         return PartnerStoreWriteSerializer if self.request.method == 'POST' else PartnerStoreListSerializer
@@ -97,7 +98,8 @@ class PartnerStoreListView(generics.ListCreateAPIView):
 class PartnerStoreDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = PartnerStore.objects.all().prefetch_related('product_lines__product', 'payments')
     lookup_field = 'id'
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'stores.view', 'PATCH': 'stores.edit', 'PUT': 'stores.edit', 'DELETE': 'stores.delete'}
 
     def get_serializer_class(self):
         return PartnerStoreWriteSerializer if self.request.method in ('PUT', 'PATCH') else PartnerStoreDetailSerializer
@@ -105,7 +107,8 @@ class PartnerStoreDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 class StoreAddProductView(APIView):
     """POST { productId, qty } -> adds/increments a StoreProductLine, snapshots TP, logs it, and deducts from Product.stock."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'stores.add_product'
 
     def post(self, request, id):
         store = PartnerStore.objects.filter(id=id).first()
@@ -156,7 +159,8 @@ class StoreAddProductView(APIView):
 
 class StoreRecordSaleView(APIView):
     """POST { lineId, qty } -> increments qty_sold. Rejects if it would exceed qty_remaining."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'stores.record_sale'
 
     def post(self, request, id):
         line = StoreProductLine.objects.filter(id=request.data.get('lineId'), store_id=id).first()
@@ -181,7 +185,8 @@ class StoreRecordSaleView(APIView):
 
 class StoreRecordReturnView(APIView):
     """POST { lineId, qty } -> increments qty_returned AND restocks Product.stock in the warehouse."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'stores.record_return'
 
     def post(self, request, id):
         line = StoreProductLine.objects.filter(id=request.data.get('lineId'), store_id=id).first()
@@ -209,7 +214,8 @@ class StoreRecordReturnView(APIView):
 class StorePaymentListCreateView(generics.ListCreateAPIView):
     serializer_class = StorePaymentSerializer
     pagination_class = None
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'stores.view', 'POST': 'stores.payments'}
 
     def get_queryset(self):
         return StorePayment.objects.filter(store_id=self.kwargs['id'])
@@ -220,7 +226,8 @@ class StorePaymentListCreateView(generics.ListCreateAPIView):
 
 class StoreMonthlySettlementView(APIView):
     """GET -> [{month, valueSold, paymentReceived, balanceCarried}, ...] for all active months."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'stores.settlement'
 
     def get(self, request, id):
         logs = StoreTransactionLog.objects.filter(store_id=id, event_type='sold').select_related('line')

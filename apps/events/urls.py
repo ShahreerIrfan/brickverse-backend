@@ -7,7 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.products.models import InsufficientStock, Product, deduct_stock, restock_product
-from apps.users.permissions import IsAdminRole
+from apps.users.permissions import IsAdminRole, HasModulePermission
 
 from .costs import event_product_trade_value, event_unit_trade_price, transfer_trade_value
 from .models import Event, EventProduct, EventStockTransfer
@@ -29,20 +29,23 @@ class EventSerializer(serializers.ModelSerializer):
 
 
 class EventListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'events.view', 'POST': 'events.create'}
     serializer_class = EventSerializer
     queryset = Event.objects.all()
     pagination_class = None
 
 
 class EventDetailView(generics.RetrieveAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'events.view'
     serializer_class = EventSerializer
     queryset = Event.objects.all()
 
 
 class EventOverviewView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'events.view'
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
@@ -101,7 +104,8 @@ def restore_warehouse_stock(components, amount):
 
 
 class EventProductsView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'events.view', 'POST': 'events.manage_products'}
 
     def get(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
@@ -171,7 +175,8 @@ class EventProductsView(APIView):
 
 
 class ReturnEventStockView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'events.return_stock'
 
     @transaction.atomic
     def put(self, request, event_id):

@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.db.models.functions import Cast, Coalesce, NullIf, Replace, MD5, Concat
 from django.db.models import Q, F, Case, When, Value, FloatField, CharField, ProtectedError, RestrictedError
-from apps.users.permissions import IsAdminRole, IsAdminOrReadOnly
+from apps.users.permissions import IsAdminRole, IsAdminOrReadOnly, HasModulePermission
 
 from .models import (
     category_subtree_ids, Category, ProductSection, Product,
@@ -25,6 +25,7 @@ class CategoryListView(generics.ListCreateAPIView):
     and category rail show), each with its direct children nested one
     level deep as `subcategories`."""
     permission_classes = [IsAdminOrReadOnly]
+    permission_map = {'POST': 'categories.create'}
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     queryset = Category.objects.filter(parent__isnull=True).select_related('parent').prefetch_related('children').order_by('order', 'label')
     serializer_class = CategorySerializer
@@ -33,6 +34,12 @@ class CategoryListView(generics.ListCreateAPIView):
 
 class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAdminOrReadOnly]
+    permission_map = {
+        'PATCH': 'categories.edit',
+        'PUT': 'categories.edit',
+        'DELETE': 'categories.delete',
+    }
+    permission_map = {'POST': 'categories.create'}
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     queryset = Category.objects.all().select_related('parent').prefetch_related('children')
     serializer_class = CategorySerializer
@@ -47,14 +54,16 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
 class CategoryTreeListView(generics.ListAPIView):
     """Admin: every category at every depth, flat, for building the full
     tree (indentation + parent picker) client-side via each row's `parent`."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'categories.view'
     queryset = Category.objects.all().select_related('parent').prefetch_related('children').order_by('order', 'label')
     serializer_class = CategorySerializer
     pagination_class = None
 
 
 class MegaMenuReorderView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'appearance.mega_menu.edit'
     """Set which categories show in the homepage hero mega menu and their order.
 
     Accepts {"ids": ["cat-1", "cat-2", ...]} - the full ordered list of
@@ -81,7 +90,8 @@ class MegaMenuReorderView(APIView):
 
 
 class HomepageSectionsReorderView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'appearance.sections.edit'
     """Set which top-level categories appear as homepage sections and their order.
 
     Accepts {"ids": ["cat-1", "cat-2", ...]} - the full ordered list of
@@ -162,6 +172,7 @@ _category_subtree_ids = category_subtree_ids
 
 class ProductListView(generics.ListCreateAPIView):
     permission_classes = [IsAdminOrReadOnly]
+    permission_map = {'POST': 'products.create'}
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     serializer_class = ProductSerializer
     pagination_class = None
@@ -331,6 +342,11 @@ def _in_bundle_message(ids):
 
 class ProductDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAdminOrReadOnly]
+    permission_map = {
+        'PATCH': 'products.edit',
+        'PUT': 'products.edit',
+        'DELETE': 'products.delete',
+    }
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     queryset = Product.objects.all().select_related('subcategory__parent')
     serializer_class = ProductSerializer
@@ -373,7 +389,8 @@ class ProductReviewCreateView(generics.CreateAPIView):
 
 
 class ProductBulkDeleteView(generics.GenericAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'products.bulk_delete'
     parser_classes = [JSONParser, FormParser, MultiPartParser]
 
     def post(self, request, *args, **kwargs):
@@ -398,7 +415,8 @@ class ProductBulkDeleteView(generics.GenericAPIView):
 
 
 class ProductGalleryImageDeleteView(generics.DestroyAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'products.edit'
     queryset = ProductGalleryImage.objects.all()
     serializer_class = ProductGalleryImageSerializer
     lookup_field = 'id'
@@ -406,6 +424,7 @@ class ProductGalleryImageDeleteView(generics.DestroyAPIView):
 
 class ProductLotListCreateView(APIView):
     permission_classes = [IsAdminOrReadOnly]
+    permission_map = {'POST': 'product_lots.create'}
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
 
@@ -509,6 +528,11 @@ class ProductLotListCreateView(APIView):
 
 class ProductLotDetailView(APIView):
     permission_classes = [IsAdminOrReadOnly]
+    permission_map = {
+        'PATCH': 'product_lots.edit',
+        'PUT': 'product_lots.edit',
+        'DELETE': 'product_lots.delete',
+    }
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_object(self, pk):

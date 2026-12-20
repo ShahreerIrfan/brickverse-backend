@@ -6,15 +6,19 @@ from django.contrib.auth import authenticate, login, logout
 from django.core.cache import cache
 from datetime import timedelta
 from django.utils import timezone
-from .models import User, CustomerUser, AdminUser, EmailOTP
-from .permissions import IsAdminRole
+from .models import User, CustomerUser, AdminUser, EmailOTP, CustomRole, RoleInvite
+from .permissions import IsAdminRole, HasModulePermission, HasAnyAdminPermission
+from .rbac import PERMISSION_CATALOG, ALL_PERMISSION_CODES, sanitize_permissions
 from .authentication import generate_user_token
 from .firebase_auth import verify_firebase_id_token
 from .serializers import (
     UserSerializer,
     CustomerRegistrationSerializer,
     AdminUserSerializer,
+    CustomRoleSerializer,
+    RoleInviteSerializer,
 )
+import secrets
 from .utils import generate_otp_code, send_otp_email
 
 
@@ -326,26 +330,32 @@ class CurrentUserProfileView(APIView):
 
 
 class CustomerListView(generics.ListAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'users.view'
     queryset = CustomerUser.objects.all().select_related('customer_profile').order_by('-created_at')
     serializer_class = UserSerializer
     pagination_class = None
 
 
 class AdminUserListView(generics.ListAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'users.view'
     queryset = AdminUser.objects.all().order_by('-created_at')
     serializer_class = AdminUserSerializer
     pagination_class = None
 
 
 class AllUsersListView(generics.ListCreateAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {
+        'GET': 'users.view',
+        'POST': 'users.create',
+    }
     serializer_class = UserSerializer
     pagination_class = None
 
     def get_queryset(self):
-        queryset = User.objects.all().select_related('customer_profile').order_by('-created_at')
+        queryset = User.objects.all().select_related('customer_profile', 'custom_role').order_by('-created_at')
         role = self.request.query_params.get('role')
         search = self.request.query_params.get('search')
         if role and role.lower() != 'all':
@@ -361,15 +371,34 @@ class AllUsersListView(generics.ListCreateAPIView):
         return queryset
 
     def perform_create(self, serializer):
+        request_user = self.request.user
+        role = (self.request.data.get('role') or User.ROLE_CUSTOMER).strip().lower()
+        # Prevent non-admin staff from creating admin accounts
+        if role == User.ROLE_ADMIN and not getattr(request_user, 'is_admin_role', False):
+            role = User.ROLE_STAFF
+        if role not in (User.ROLE_ADMIN, User.ROLE_STAFF, User.ROLE_CUSTOMER):
+            role = User.ROLE_CUSTOMER
+
         password = self.request.data.get('password', 'User1234!')
-        user = serializer.save()
+        extra_perms = sanitize_permissions(self.request.data.get('extra_permissions', []))
+        user = serializer.save(
+            role=role,
+            is_staff=(role == User.ROLE_ADMIN),
+            extra_permissions=extra_perms if role == User.ROLE_STAFF else [],
+        )
         user.set_password(password)
         user.save()
 
 
 class UserDetailUpdateView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAdminRole]
-    queryset = User.objects.all()
+    permission_classes = [HasModulePermission]
+    permission_map = {
+        'GET': 'users.view',
+        'PATCH': 'users.edit',
+        'PUT': 'users.edit',
+        'DELETE': 'users.delete',
+    }
+    queryset = User.objects.all().select_related('custom_role')
     serializer_class = UserSerializer
     lookup_field = 'id'
 
@@ -377,12 +406,29 @@ class UserDetailUpdateView(generics.RetrieveUpdateDestroyAPIView):
         request_user = self.request.user
         role = self.request.data.get('role')
         password = self.request.data.get('password')
+        extra_perms = self.request.data.get('extra_permissions', None)
         user = serializer.save()
-        # Strictly require superuser or admin role to assign roles or staff status
-        if role and request_user and request_user.is_authenticated and (request_user.is_superuser or getattr(request_user, 'is_admin_role', False)):
-            user.role = role
-            user.is_staff = (role == User.ROLE_ADMIN)
-            user.save(update_fields=['role', 'is_staff'])
+
+        is_super = bool(request_user and request_user.is_authenticated and (request_user.is_superuser or getattr(request_user, 'is_admin_role', False)))
+
+        if role in (User.ROLE_ADMIN, User.ROLE_STAFF, User.ROLE_CUSTOMER):
+            # Only full admins can promote/demote admin accounts
+            if role == User.ROLE_ADMIN and not is_super:
+                pass
+            elif user.is_admin_role and not is_super:
+                pass
+            else:
+                user.role = role
+                user.is_staff = (role == User.ROLE_ADMIN)
+                if role != User.ROLE_STAFF:
+                    user.custom_role = None
+                    user.extra_permissions = []
+                user.save(update_fields=['role', 'is_staff', 'custom_role', 'extra_permissions'])
+
+        if extra_perms is not None and user.role == User.ROLE_STAFF:
+            user.extra_permissions = sanitize_permissions(extra_perms)
+            user.save(update_fields=['extra_permissions'])
+
         if password and str(password).strip():
             user.set_password(str(password).strip())
             user.save()
@@ -511,4 +557,185 @@ class GoogleAuthView(APIView):
             "user": user_data,
             "token": token,
         }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+# ============================================================
+# Custom Roles & Permissions Management (RBAC)
+# ============================================================
+
+class PermissionCatalogView(APIView):
+    """Return the full structured permission catalog for Role Management UI."""
+    permission_classes = [HasAnyAdminPermission]
+
+    def get(self, request):
+        return Response({
+            "catalog": PERMISSION_CATALOG,
+            "total_permissions": len(ALL_PERMISSION_CODES),
+        })
+
+
+class CustomRoleListCreateView(generics.ListCreateAPIView):
+    permission_classes = [HasModulePermission]
+    permission_map = {
+        'GET': 'roles.view',
+        'POST': 'roles.create',
+    }
+    queryset = CustomRole.objects.all().prefetch_related('users')
+    serializer_class = CustomRoleSerializer
+    pagination_class = None
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class CustomRoleDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [HasModulePermission]
+    permission_map = {
+        'GET': 'roles.view',
+        'PATCH': 'roles.edit',
+        'PUT': 'roles.edit',
+        'DELETE': 'roles.delete',
+    }
+    queryset = CustomRole.objects.all().prefetch_related('users')
+    serializer_class = CustomRoleSerializer
+    lookup_field = 'id'
+
+
+class RoleInviteListCreateView(generics.ListCreateAPIView):
+    permission_classes = [HasModulePermission]
+    permission_map = {
+        'GET': 'roles.view',
+        'POST': 'roles.invite',
+    }
+    queryset = RoleInvite.objects.all().select_related('custom_role', 'invited_by')
+    serializer_class = RoleInviteSerializer
+    pagination_class = None
+
+    def create(self, request, *args, **kwargs):
+        email = (request.data.get('email') or '').strip().lower()
+        if not email:
+            return Response({"error": "Email address is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        custom_role_id = request.data.get('custom_role')
+        custom_role = None
+        if custom_role_id:
+            custom_role = CustomRole.objects.filter(id=custom_role_id).first()
+            if not custom_role:
+                return Response({"error": "Selected custom role not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        permissions_list = sanitize_permissions(request.data.get('permissions', []))
+        if not custom_role and not permissions_list:
+            return Response(
+                {"error": "Select at least one permission or a custom role."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        token = secrets.token_urlsafe(32)
+        expires_at = timezone.now() + timedelta(days=7)
+
+        invite = RoleInvite.objects.create(
+            email=email,
+            token=token,
+            custom_role=custom_role,
+            permissions=permissions_list,
+            invited_by=request.user,
+            expires_at=expires_at,
+        )
+        serializer = self.get_serializer(invite)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class RoleInviteDetailView(generics.DestroyAPIView):
+    permission_classes = [HasModulePermission]
+    required_permission = 'roles.delete'
+    queryset = RoleInvite.objects.all()
+    lookup_field = 'id'
+
+
+class RoleInviteValidateView(APIView):
+    """Validate an invite token publicly so the accept-invite screen can show email & role info."""
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        token = (request.query_params.get('token') or '').strip()
+        if not token:
+            return Response({"error": "Invite token is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        invite = RoleInvite.objects.filter(token=token).select_related('custom_role').first()
+        if not invite or invite.is_used or invite.is_expired:
+            return Response({"error": "This invite link is invalid or has expired."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({
+            "valid": True,
+            "email": invite.email,
+            "custom_role_name": invite.custom_role.name if invite.custom_role else None,
+            "permissions_count": len(invite.permissions or (invite.custom_role.permissions if invite.custom_role else [])),
+            "expires_at": invite.expires_at,
+        })
+
+
+class RoleInviteAcceptView(APIView):
+    """Accept a team invite: creates or updates the user with the invited custom role/permissions."""
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        token = (request.data.get('token') or '').strip()
+        password = (request.data.get('password') or '').strip()
+        first_name = (request.data.get('first_name') or '').strip()
+        last_name = (request.data.get('last_name') or '').strip()
+
+        if not token:
+            return Response({"error": "Invite token is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        invite = RoleInvite.objects.filter(token=token).select_related('custom_role').first()
+        if not invite or invite.is_used or invite.is_expired:
+            return Response({"error": "This invite link is invalid or has expired."}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = User.objects.filter(email__iexact=invite.email).first()
+        if user:
+            if not user.is_active:
+                return Response({"error": "This account is deactivated."}, status=status.HTTP_403_FORBIDDEN)
+            if user.is_admin_role:
+                return Response({"error": "Admin accounts cannot be downgraded via invite."}, status=status.HTTP_400_BAD_REQUEST)
+            user.role = User.ROLE_STAFF
+            user.custom_role = invite.custom_role
+            user.extra_permissions = invite.permissions or []
+            user.is_verified = True
+            if first_name and not user.first_name:
+                user.first_name = first_name
+            if last_name and not user.last_name:
+                user.last_name = last_name
+            user.save()
+        else:
+            if not password or len(password) < 8:
+                return Response(
+                    {"error": "Password must be at least 8 characters long."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user = User.objects.create_user(
+                email=invite.email,
+                password=password,
+                first_name=first_name,
+                last_name=last_name,
+                role=User.ROLE_STAFF,
+                custom_role=invite.custom_role,
+                extra_permissions=invite.permissions or [],
+                is_verified=True,
+            )
+
+        invite.is_used = True
+        invite.accepted_at = timezone.now()
+        invite.save(update_fields=['is_used', 'accepted_at'])
+
+        login(request, user, backend='apps.users.backends.EmailAuthBackend')
+        auth_token = generate_user_token(user)
+        user_data = UserSerializer(user).data
+        user_data['token'] = auth_token
+
+        return Response({
+            "success": True,
+            "message": "Invite accepted! Welcome to Kawaii Subete Admin.",
+            "user": user_data,
+            "token": auth_token,
+        }, status=status.HTTP_200_OK)
 

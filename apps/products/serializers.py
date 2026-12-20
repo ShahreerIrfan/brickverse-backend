@@ -349,14 +349,14 @@ class ProductSerializer(serializers.ModelSerializer):
             data['bundleTotal'] = None
 
         # F-05 Wholesale price disclosure fix:
-        # Hide tradePrice and internal wholesale cost from public / non-admin users
+        # Hide tradePrice and internal wholesale cost unless user is admin or holds products.view_trade_price
         request = self.context.get('request')
-        is_staff_or_admin = False
+        can_view_trade_price = False
         if request and getattr(request, 'user', None) and request.user.is_authenticated:
-            user_role = getattr(request.user, 'role', None)
-            is_staff_or_admin = (user_role == 'admin' or getattr(request.user, 'is_staff', False) or getattr(request.user, 'is_superuser', False))
+            from apps.users.permissions import has_user_perm
+            can_view_trade_price = has_user_perm(request.user, 'products.view_trade_price')
 
-        if not is_staff_or_admin:
+        if not can_view_trade_price:
             data.pop('tradePrice', None)
             if 'activeLot' in data and isinstance(data['activeLot'], dict):
                 data['activeLot'].pop('tradePrice', None)

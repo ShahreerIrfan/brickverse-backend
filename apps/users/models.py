@@ -2,6 +2,8 @@ from django.db import models
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.utils.text import slugify
+import uuid
 
 class UserManager(BaseUserManager):
     def create_user(self, email, password=None, **extra_fields):
@@ -45,17 +47,62 @@ class CustomerManager(UserManager):
         return super().create(**kwargs)
 
 
+class CustomRole(models.Model):
+    """Reusable custom staff role with granular module permissions."""
+    name = models.CharField(max_length=100, unique=True)
+    slug = models.SlugField(max_length=120, unique=True, blank=True)
+    description = models.CharField(max_length=255, blank=True)
+    permissions = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        'User',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='created_custom_roles',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base = slugify(self.name) or f"role-{uuid.uuid4().hex[:6]}"
+            slug = base
+            idx = 1
+            while CustomRole.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+                slug = f"{base}-{idx}"
+                idx += 1
+            self.slug = slug
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} ({len(self.permissions or [])} perms)"
+
+
 class User(AbstractUser):
     ROLE_ADMIN = 'admin'
     ROLE_CUSTOMER = 'customer'
+    ROLE_STAFF = 'staff'
     ROLE_CHOICES = [
         (ROLE_ADMIN, 'Admin'),
+        (ROLE_STAFF, 'Custom Role'),
         (ROLE_CUSTOMER, 'Customer'),
     ]
 
     username = None
     email = models.EmailField('email address', unique=True)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_CUSTOMER)
+    custom_role = models.ForeignKey(
+        CustomRole,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='users',
+    )
+    extra_permissions = models.JSONField(default=list, blank=True)
     phone = models.CharField(max_length=50, blank=True)
     avatar = models.CharField(max_length=255, blank=True)
     is_verified = models.BooleanField(default=False)
@@ -71,8 +118,43 @@ class User(AbstractUser):
         return self.role == self.ROLE_ADMIN or self.is_superuser
 
     @property
+    def is_staff_role(self):
+        return self.role == self.ROLE_STAFF
+
+    @property
     def is_customer_role(self):
         return self.role == self.ROLE_CUSTOMER
+
+    def get_effective_permissions(self) -> list[str]:
+        """Return effective permission codes for this user."""
+        if self.is_admin_role:
+            from .rbac import ALL_PERMISSION_CODES
+            return sorted(ALL_PERMISSION_CODES)
+        if self.role != self.ROLE_STAFF:
+            return []
+        perms = set()
+        if self.custom_role and self.custom_role.is_active:
+            perms.update(self.custom_role.permissions or [])
+        if self.extra_permissions:
+            perms.update(self.extra_permissions)
+        return sorted(perms)
+
+    def has_perm_code(self, code: str) -> bool:
+        """Check whether user has a specific granular RBAC permission code."""
+        if not self.is_authenticated or not self.is_active:
+            return False
+        if self.is_admin_role:
+            return True
+        if self.role != self.ROLE_STAFF:
+            return False
+        if self.custom_role and self.custom_role.is_active and code in (self.custom_role.permissions or []):
+            return True
+        return code in (self.extra_permissions or [])
+
+    def has_any_admin_permission(self) -> bool:
+        if self.is_admin_role:
+            return True
+        return self.role == self.ROLE_STAFF and len(self.get_effective_permissions()) > 0
 
     def __str__(self):
         return f"{self.email} ({self.get_role_display()})"
@@ -149,4 +231,40 @@ class EmailOTP(models.Model):
 def create_customer_profile(sender, instance, created, **kwargs):
     if created and instance.role == User.ROLE_CUSTOMER:
         CustomerProfile.objects.get_or_create(user=instance)
+
+
+class RoleInvite(models.Model):
+    """Invite link granting a custom role or custom permissions to a team member."""
+    email = models.EmailField(db_index=True)
+    token = models.CharField(max_length=64, unique=True, db_index=True)
+    custom_role = models.ForeignKey(
+        CustomRole,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='invites',
+    )
+    permissions = models.JSONField(default=list, blank=True)
+    invited_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='sent_role_invites',
+    )
+    is_used = models.BooleanField(default=False)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    @property
+    def is_expired(self):
+        from django.utils import timezone
+        return timezone.now() > self.expires_at
+
+    def __str__(self):
+        return f"Invite for {self.email} ({'used' if self.is_used else 'pending'})"
 

@@ -13,6 +13,13 @@ from .views import (
      VerifySignupOTPView,
      ResendOTPView,
      GoogleAuthView,
+     PermissionCatalogView,
+     CustomRoleListCreateView,
+     CustomRoleDetailView,
+     RoleInviteListCreateView,
+     RoleInviteDetailView,
+     RoleInviteValidateView,
+     RoleInviteAcceptView,
  )
 
 urlpatterns = [
@@ -24,6 +31,13 @@ urlpatterns = [
     path('google/', GoogleAuthView.as_view(), name='google-auth'),
     path('logout/', LogoutView.as_view(), name='user-logout'),
     path('me/', CurrentUserProfileView.as_view(), name='user-profile'),
+    path('permissions-catalog/', PermissionCatalogView.as_view(), name='permissions-catalog'),
+    path('roles/', CustomRoleListCreateView.as_view(), name='custom-role-list-create'),
+    path('roles/<int:id>/', CustomRoleDetailView.as_view(), name='custom-role-detail'),
+    path('invites/', RoleInviteListCreateView.as_view(), name='role-invite-list-create'),
+    path('invites/validate/', RoleInviteValidateView.as_view(), name='role-invite-validate'),
+    path('invites/accept/', RoleInviteAcceptView.as_view(), name='role-invite-accept'),
+    path('invites/<int:id>/', RoleInviteDetailView.as_view(), name='role-invite-detail'),
     path('all/', AllUsersListView.as_view(), name='all-users-list'),
     path('customers/', CustomerListView.as_view(), name='customer-list'),
     path('admins/', AdminUserListView.as_view(), name='admin-list'),

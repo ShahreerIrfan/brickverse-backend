@@ -1,5 +1,7 @@
 from rest_framework import serializers
-from .models import User, AdminUser, CustomerUser, CustomerProfile
+from .models import User, AdminUser, CustomerUser, CustomerProfile, CustomRole, RoleInvite
+from .rbac import sanitize_permissions
+
 
 class CustomerProfileSerializer(serializers.ModelSerializer):
     class Meta:
@@ -7,13 +9,90 @@ class CustomerProfileSerializer(serializers.ModelSerializer):
         fields = ['loyalty_points', 'tier']
 
 
+class CustomRoleSerializer(serializers.ModelSerializer):
+    users_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CustomRole
+        fields = [
+            'id',
+            'name',
+            'slug',
+            'description',
+            'permissions',
+            'is_active',
+            'users_count',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'slug', 'created_at', 'updated_at', 'users_count']
+
+    def get_users_count(self, obj):
+        return obj.users.count()
+
+    def validate_permissions(self, value):
+        return sanitize_permissions(value)
+
+
+class RoleInviteSerializer(serializers.ModelSerializer):
+    custom_role_name = serializers.CharField(source='custom_role.name', read_only=True)
+    invited_by_email = serializers.CharField(source='invited_by.email', read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = RoleInvite
+        fields = [
+            'id',
+            'email',
+            'token',
+            'custom_role',
+            'custom_role_name',
+            'permissions',
+            'invited_by_email',
+            'is_used',
+            'is_expired',
+            'accepted_at',
+            'expires_at',
+            'created_at',
+        ]
+        read_only_fields = [
+            'id',
+            'token',
+            'is_used',
+            'is_expired',
+            'accepted_at',
+            'expires_at',
+            'created_at',
+        ]
+
+
 class UserSerializer(serializers.ModelSerializer):
     profile = CustomerProfileSerializer(source='customer_profile', read_only=True)
+    custom_role_name = serializers.CharField(source='custom_role.name', read_only=True)
+    permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['id', 'email', 'first_name', 'last_name', 'phone', 'avatar', 'role', 'is_verified', 'created_at', 'profile']
-        read_only_fields = ['id', 'created_at']
+        fields = [
+            'id',
+            'email',
+            'first_name',
+            'last_name',
+            'phone',
+            'avatar',
+            'role',
+            'custom_role',
+            'custom_role_name',
+            'extra_permissions',
+            'permissions',
+            'is_verified',
+            'created_at',
+            'profile',
+        ]
+        read_only_fields = ['id', 'created_at', 'permissions']
+
+    def get_permissions(self, obj):
+        return obj.get_effective_permissions()
 
 
 class CustomerRegistrationSerializer(serializers.ModelSerializer):

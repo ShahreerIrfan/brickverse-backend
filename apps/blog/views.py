@@ -5,7 +5,7 @@ from rest_framework import generics
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from apps.users.permissions import IsAdminRole
+from apps.users.permissions import IsAdminRole, HasModulePermission
 from .models import Category, Tag, BlogPost
 from .serializers import (
     CategorySerializer,
@@ -71,7 +71,8 @@ class BlogTagListView(generics.ListAPIView):
 class AdminBlogPostListView(generics.ListCreateAPIView):
     """Admin: full post list including drafts."""
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'blog.view', 'POST': 'blog.create'}
     queryset = BlogPost.objects.all().select_related('category', 'author').prefetch_related('tags', 'blocks')
 
     def get_serializer_class(self):
@@ -95,35 +96,40 @@ class AdminBlogPostListView(generics.ListCreateAPIView):
 class AdminBlogPostDetailView(generics.RetrieveUpdateDestroyAPIView):
     """Admin: full CRUD (including nested blocks) on a single post."""
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'blog.view', 'PATCH': 'blog.edit', 'PUT': 'blog.edit', 'DELETE': 'blog.delete'}
     queryset = BlogPost.objects.all().select_related('category', 'author').prefetch_related('tags', 'blocks')
     serializer_class = BlogPostDetailSerializer
     lookup_field = 'id'
 
 
 class AdminCategoryListView(generics.ListCreateAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'blog_taxonomy.view', 'POST': 'blog_taxonomy.create'}
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
     pagination_class = None
 
 
 class AdminCategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'blog_taxonomy.view', 'PATCH': 'blog_taxonomy.edit', 'PUT': 'blog_taxonomy.edit', 'DELETE': 'blog_taxonomy.delete'}
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
     lookup_field = 'id'
 
 
 class AdminTagListView(generics.ListCreateAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'blog_taxonomy.view', 'POST': 'blog_taxonomy.create'}
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
     pagination_class = None
 
 
 class AdminTagDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    permission_map = {'GET': 'blog_taxonomy.view', 'PATCH': 'blog_taxonomy.edit', 'PUT': 'blog_taxonomy.edit', 'DELETE': 'blog_taxonomy.delete'}
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
     lookup_field = 'id'
@@ -132,7 +138,8 @@ class AdminTagDetailView(generics.RetrieveUpdateDestroyAPIView):
 class BlogMediaUploadView(APIView):
     """POST a single `file` multipart field, saved under media/blog/<filename>.
     Used by the admin block editor to upload images for image/gallery blocks."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [HasModulePermission]
+    required_permission = 'blog.upload_media'
     parser_classes = [MultiPartParser]
 
     def post(self, request):
