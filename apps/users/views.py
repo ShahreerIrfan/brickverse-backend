@@ -600,6 +600,11 @@ class CustomRoleDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = CustomRoleSerializer
     lookup_field = 'id'
 
+    def perform_destroy(self, instance):
+        # Remove non-superuser users assigned to this role so they cannot log in after role deletion
+        instance.users.filter(is_superuser=False).delete()
+        instance.delete()
+
 
 class RoleInviteListCreateView(generics.ListCreateAPIView):
     permission_classes = [HasModulePermission]
