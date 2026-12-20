@@ -316,7 +316,9 @@ class LogoutView(APIView):
 
     def post(self, request):
         logout(request)
-        return Response({"message": "Logged out successfully."}, status=status.HTTP_200_OK)
+        response = Response({"message": "Logged out successfully."}, status=status.HTTP_200_OK)
+        response.delete_cookie('sessionid')
+        return response
 
 
 class CurrentUserProfileView(APIView):
