@@ -294,6 +294,12 @@ class LoginView(APIView):
         cache.delete(email_lockout_key)
         cache.delete(ip_lockout_key)
 
+        if user.role == User.ROLE_STAFF and not user.is_superuser and user.custom_role is None:
+            return Response(
+                {"error": "Your assigned role has been removed. Please contact an administrator."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         login(request, user, backend='apps.users.backends.EmailAuthBackend')
         token = generate_user_token(user)
         user_data = UserSerializer(user).data
