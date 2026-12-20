@@ -378,6 +378,31 @@ class AllUsersListView(generics.ListCreateAPIView):
             )
         return queryset
 
+    def create(self, request, *args, **kwargs):
+        email = (request.data.get('email') or '').strip().lower()
+        if email:
+            existing = User.objects.filter(
+                email__iexact=email,
+                role=User.ROLE_STAFF,
+                custom_role__isnull=True,
+                is_superuser=False,
+            ).first()
+            if existing:
+                custom_role_id = request.data.get('custom_role')
+                if custom_role_id:
+                    existing.custom_role_id = custom_role_id
+                if request.data.get('first_name') is not None:
+                    existing.first_name = request.data.get('first_name', '')
+                if request.data.get('last_name') is not None:
+                    existing.last_name = request.data.get('last_name', '')
+                password = request.data.get('password')
+                if password:
+                    existing.set_password(password)
+                existing.is_active = True
+                existing.save()
+                return Response(UserSerializer(existing).data, status=status.HTTP_201_CREATED)
+        return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         request_user = self.request.user
         role = (self.request.data.get('role') or User.ROLE_CUSTOMER).strip().lower()
